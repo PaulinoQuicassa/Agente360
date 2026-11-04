@@ -1,7 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { getContext, type IContext } from "@microsoft/power-apps/app";
+import type { IContext } from "@microsoft/power-apps/app";
 import { registarErro, registarEtapa } from "./diagnostico";
-import { dentroDoPowerApps, marcarHostPowerApps } from "./powerHost";
+import { obterContextoHost } from "./hostHandshake";
+import { dentroDoPowerApps } from "./powerHost";
 
 export interface UtilizadorSessao {
   nome: string;
@@ -64,31 +65,19 @@ function gravarCacheSessao(sessao: UtilizadorSessao) {
 /** Uma única promessa partilhada — evita corrida do getContext() no arranque (telemóvel). */
 let promessaIdentificacao: Promise<UtilizadorSessao | null> | null = null;
 
-/**
- * Abre o canal com o player o mais cedo possível. O player Power Apps só tira
- * o ecrã "A abrir…" depois deste aperto de mão, por isso não pode depender
- * de detectar o host pelo URL.
- */
-export function iniciarLigacaoHost(): void {
-  getContext()
-    .then(() => marcarHostPowerApps())
-    .catch(() => undefined);
-}
-
 async function identificarUtilizadorHost(): Promise<UtilizadorSessao | null> {
   const noHost = dentroDoPowerApps();
-  const atrasosMs = noHost ? [0, 500, 1500] : [0];
-  const esperaMs = noHost ? 15000 : 6000;
+  const atrasosMs = noHost ? [0, 400, 1200] : [0];
+  const esperaMs = noHost ? 8000 : 4000;
   for (const [i, atraso] of atrasosMs.entries()) {
     if (atraso > 0) await sleep(atraso);
     registarEtapa(`A identificar o consultor no Power Apps (tentativa ${i + 1})`);
     try {
       const ctx = await Promise.race([
-        getContext(),
+        obterContextoHost(),
         sleep(esperaMs).then(() => null as IContext | null),
       ]);
       if (!ctx) continue;
-      marcarHostPowerApps();
       const sessao = sessaoDeContexto(ctx);
       if (sessao) {
         gravarCacheSessao(sessao);

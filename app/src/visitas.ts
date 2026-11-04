@@ -285,14 +285,23 @@ async function porJanelasMensais(meses: number, opcoes: OpcoesJanelasVisitas = {
 
   const paginas: Awaited<ReturnType<typeof ControlodevisitasAgentesService.getAll>>[] = [];
   for (const [inicio, fim] of janelas) {
-    paginas.push(
-      await ControlodevisitasAgentesService.getAll({
-        top: 1500,
-        orderBy: ["Datadavisita desc"],
-        select: opcoes.campos,
-        filter: filtroPeriodo(inicio, fim),
-      }),
-    );
+    try {
+      paginas.push(
+        await Promise.race([
+          ControlodevisitasAgentesService.getAll({
+            top: 1500,
+            orderBy: ["Datadavisita desc"],
+            select: opcoes.campos,
+            filter: filtroPeriodo(inicio, fim),
+          }),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error("Tempo esgotado ao carregar visitas")), 12000),
+          ),
+        ]),
+      );
+    } catch {
+      /* um mês falhou — os outros continuam; o resumo não bloqueia o arranque */
+    }
   }
 
   if (paginas.every((p) => !p.success)) {

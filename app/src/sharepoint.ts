@@ -3,8 +3,11 @@ import { BD_Agentes_PalhativaService, type BD_Agentes_PalhativaModel } from "./g
 import { municipiosOficiaisAngola } from "./dados/municipiosAngola";
 import { resolverProvinciaCatalogo } from "./dados/provinciasAngola";
 import { registarErro, registarEtapa } from "./diagnostico";
+import { formatarData, formatarMoeda, formatarNumero, iniciais } from "./formatacao";
 import { descobrirGrafiasConsultor, mesmaPessoa, mesmaPessoaQue, valoresExactosConsultor } from "./identidade";
 import { ERRO_FORA_DO_HOST, dentroDoPowerApps } from "./powerHost";
+
+export { formatarData, formatarMoeda, formatarNumero, iniciais };
 
 /**
  * Espelha a lista SharePoint real "BD_Agentes_Palhativa"
@@ -41,28 +44,6 @@ export function badgeClassAgente(estado: EstadoAgente): string {
 /** Telefone ou e-mail conhecido na BD (notas comerciais field_13 ou Email). */
 export function contactoPrincipalAgente(agente: Agente): string {
   return [agente.contacto, agente.contactoAlt, agente.email].find((v) => v?.trim())?.trim() ?? "";
-}
-
-export function iniciais(nome: string): string {
-  return nome
-    .split(" ")
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((parte) => parte[0]?.toUpperCase())
-    .join("");
-}
-
-export function formatarData(data: string): string {
-  return data ? new Date(data).toLocaleDateString("pt-PT", { day: "2-digit", month: "short", year: "numeric" }) : "—";
-}
-
-/** Equivalente ao formato "[$-pt-PT]# ##0,00" usado na app canvas. */
-export function formatarMoeda(valor: number): string {
-  return `${valor.toLocaleString("pt-PT", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} AOA`;
-}
-
-export function formatarNumero(valor: number): string {
-  return valor.toLocaleString("pt-PT");
 }
 
 export interface Agente {
@@ -237,8 +218,7 @@ export function filtroConsultorField5(utilizador: UtilizadorConsultor): string |
  * As grafias descobertas (validadas por mesmaPessoaQue) passam a integrar o
  * filtro exacto da carteira, da pesquisa por código e das sugestões.
  */
-const TIMEOUT_DESCOBERTA_MS = 10000;
-const TIMEOUT_VARRIMENTO_MS = 30000;
+const TIMEOUT_DESCOBERTA_MS = 8000;
 const CHAVE_CACHE_GRAFIAS = "agente360-grafias-consultor-v1";
 const VALIDADE_CACHE_GRAFIAS_MS = 24 * 60 * 60 * 1000;
 
@@ -275,34 +255,13 @@ function descobrirPorPrefixos(utilizador: UtilizadorConsultor): Promise<string[]
       if (!resultado.success) throw resultado.error ?? new Error("Falha ao identificar o consultor");
       return resultado.data.map((r) => r.field_5);
     },
-    { maxConsultas: 6 },
+    { maxConsultas: 3 },
   );
 }
 
-/** Alternativa só com filtros por ID: lê o field_5 de toda a lista (2 colunas). */
-async function descobrirPorVarrimento(utilizador: UtilizadorConsultor): Promise<string[]> {
-  const encontrados = new Set<string>();
-  let ultimoId = 0;
-  for (let pag = 0; pag < 30; pag += 1) {
-    const resultado = await BD_Agentes_PalhativaService.getAll({
-      top: 500,
-      orderBy: ["ID asc"],
-      filter: ultimoId > 0 ? `ID gt ${ultimoId}` : undefined,
-      select: ["ID", "field_5"],
-    });
-    if (!resultado.success) throw resultado.error ?? new Error("Falha ao ler a lista de agentes");
-    for (const raw of resultado.data) {
-      if (raw.field_5 && mesmaPessoaQue(raw.field_5, utilizador)) encontrados.add(raw.field_5);
-    }
-    if (resultado.data.length < 500) break;
-    ultimoId = resultado.data.reduce((max, r) => Math.max(max, r.ID ?? 0), ultimoId);
-  }
-  return [...encontrados];
-}
-
 /**
- * Nunca lança nem bloqueia a carteira por mais do que o tempo máximo: se a
- * descoberta falhar, a carteira carrega com o filtro exacto.
+ * Só prefixos (delegável). Nunca percorre a lista inteira no arranque —
+ * isso saturava o telemóvel (~15 000 linhas) e o ecrã ficava preso.
  */
 async function descobrirGrafiaConsultor(utilizador: UtilizadorConsultor): Promise<void> {
   const emCache = lerCacheGrafias(utilizador);
@@ -312,25 +271,13 @@ async function descobrirGrafiaConsultor(utilizador: UtilizadorConsultor): Promis
   }
 
   registarEtapa("A procurar o consultor no SharePoint");
-  let encontrados: string[] | null = null;
   try {
-    encontrados = await comTimeout(descobrirPorPrefixos(utilizador), TIMEOUT_DESCOBERTA_MS);
+    const encontrados = await comTimeout(descobrirPorPrefixos(utilizador), TIMEOUT_DESCOBERTA_MS);
+    if (encontrados.length) grafiasConsultorDescobertas.set(chaveUtilizador(utilizador), new Set(encontrados));
+    gravarCacheGrafias(utilizador, encontrados);
   } catch (erro) {
     registarErro("Pesquisa do consultor por prefixo", erro);
   }
-
-  if (encontrados === null) {
-    try {
-      registarEtapa("A procurar o consultor em toda a lista");
-      encontrados = await comTimeout(descobrirPorVarrimento(utilizador), TIMEOUT_VARRIMENTO_MS);
-    } catch (erro) {
-      registarErro("Pesquisa do consultor na lista", erro);
-    }
-  }
-
-  if (encontrados === null) return;
-  if (encontrados.length) grafiasConsultorDescobertas.set(chaveUtilizador(utilizador), new Set(encontrados));
-  gravarCacheGrafias(utilizador, encontrados);
 }
 
 /** Filtro do consultor depois de resolvida a grafia real em field_5. */
@@ -394,12 +341,7 @@ async function buscarPaginaAgentes(filtro?: string, ultimoId = 0): Promise<Agent
   return resultado.data.map(mapearAgente);
 }
 
-async function buscarAgentesCarteira(utilizador: UtilizadorConsultor): Promise<Agente[]> {
-  if (!dentroDoPowerApps()) throw new Error(ERRO_FORA_DO_HOST);
-
-  const filtroConsultor = await resolverFiltroConsultor(utilizador);
-  if (!filtroConsultor) return [];
-
+async function carregarPaginasCarteira(filtroConsultor: string, utilizador: UtilizadorConsultor): Promise<Agente[]> {
   const porId = new Map<number, Agente>();
   let ultimoId = 0;
   for (let pag = 0; pag < MAX_PAGINAS; pag += 1) {
@@ -411,16 +353,30 @@ async function buscarAgentesCarteira(utilizador: UtilizadorConsultor): Promise<A
     }
     ultimoId = pagina.reduce((max, a) => Math.max(max, a.id), ultimoId);
     const listaParcial = [...porId.values()];
-    // Só refresca a UI na 1.ª página e no fim — evita centenas de re-renders no telemóvel.
     if (pag === 0 || pagina.length < TAMANHO_PAGINA) {
       substituirCacheCarteira(listaParcial);
     }
     if (pagina.length < TAMANHO_PAGINA) break;
   }
+  return [...porId.values()];
+}
 
-  const final = [...porId.values()];
-  substituirCacheCarteira(final);
-  return final;
+async function buscarAgentesCarteira(utilizador: UtilizadorConsultor): Promise<Agente[]> {
+  if (!dentroDoPowerApps()) throw new Error(ERRO_FORA_DO_HOST);
+
+  const descoberta = resolverFiltroConsultor(utilizador);
+  const filtroRapido = filtroConsultorField5(utilizador);
+  let lista = filtroRapido ? await carregarPaginasCarteira(filtroRapido, utilizador) : [];
+  if (lista.length) substituirCacheCarteira(lista);
+
+  await descoberta;
+  const filtroCompleto = filtroConsultorField5(utilizador);
+  if (filtroCompleto && filtroCompleto !== filtroRapido) {
+    lista = await carregarPaginasCarteira(filtroCompleto, utilizador);
+  }
+
+  substituirCacheCarteira(lista);
+  return lista;
 }
 
 function carregarCarteira(utilizador: UtilizadorConsultor): Promise<Agente[]> {

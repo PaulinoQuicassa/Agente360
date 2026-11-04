@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react
 import { CaptarWizard, type DadosCaptarCompleto } from "./CaptarWizard";
 import { EscolherAgentePorCodigo } from "./EscolherAgentePorCodigo";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
-import { useEstadoAuth, useUtilizadorAtual } from "./auth";
+import { useUtilizadorAtual } from "./auth";
+import { Carregando, ErroCarregamento } from "./estadoCarregamento";
 import { irParaListaDeApps } from "./powerHost";
 import { BotaoVoltarConteudo } from "./BotaoVoltar";
 import { Icon } from "./Icon";
@@ -17,16 +18,13 @@ import {
   TIPOS_AGENTE,
   TIPOS_AGENTE_VISITA,
   TIPOS_VISITA,
-  actividadeRecente,
   badgeClassAgente,
   calcularRappel,
   contactoPrincipalAgente,
-  contarPorProvincia,
   buscarAgentePorCodigo,
   formatarData,
   formatarMoeda,
   formatarNumero,
-  indicadoresDashboard,
   iniciais,
   invalidarCacheAgentes,
   RAPPEL_PVP_MINIMO,
@@ -41,197 +39,10 @@ import {
   MENSAGEM_ERRO_GRAVACAO,
   criarVisita,
   guardarChecklist,
-  agentesPorVisitar,
-  useResumoVisitas,
   useVisitasDoAgente,
   type Visita,
 } from "./visitas";
 import { obterGeolocalizacaoVisita } from "./geolocalizacao";
-import { lerDiagnostico } from "./diagnostico";
-
-const CORES_BARRA = ["var(--cor-azul)", "var(--cor-magenta)", "var(--cor-amarelo-escuro)"];
-
-function Delta({ valor, sufixo = "vs. mês ant." }: { valor: number; sufixo?: string }) {
-  if (valor > 0) return <div className="delta up">▲ +{formatarNumero(valor)} {sufixo}</div>;
-  if (valor < 0) return <div className="delta down">▼ {formatarNumero(valor)} {sufixo}</div>;
-  return <div className="delta">= {sufixo}</div>;
-}
-
-const LIMITE_CARREGAMENTO_LENTO_MS = 15000;
-
-function Carregando({ mensagem = "A carregar…", tentarNovamente }: { mensagem?: string; tentarNovamente?: () => void }) {
-  const { utilizador } = useEstadoAuth();
-  const [inicio] = useState(() => Date.now());
-  const [agora, setAgora] = useState(() => Date.now());
-
-  useEffect(() => {
-    const id = window.setInterval(() => setAgora(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, []);
-
-  const decorrido = agora - inicio;
-  if (decorrido < LIMITE_CARREGAMENTO_LENTO_MS) return <div className="empty-state">{mensagem}</div>;
-
-  const diag = lerDiagnostico();
-  return (
-    <div className="empty-state">
-      {mensagem}
-      <div className="diagnostico-arranque">
-        <b>Está a demorar mais do que o normal ({Math.round(decorrido / 1000)} s).</b>
-        <div>Passo: {diag.etapa || "—"}</div>
-        {diag.erro && <div>Último erro: {diag.erro}</div>}
-        <div>Utilizador: {utilizador ? `${utilizador.nome} · ${utilizador.email || "sem e-mail"}` : "ainda não identificado"}</div>
-      </div>
-      <button
-        type="button"
-        className="btn-secondary"
-        style={{ width: "auto", marginTop: 12, padding: "8px 16px" }}
-        onClick={tentarNovamente ?? (() => window.location.reload())}
-      >
-        Tentar novamente
-      </button>
-    </div>
-  );
-}
-
-function IndicadoresVisitas() {
-  const { fase: faseAuth, utilizador } = useEstadoAuth();
-  const authPronto = faseAuth === "ready";
-  const { agentes } = useAgentesReais(utilizador, { activo: authPronto });
-  const { resumo, carregando, erro } = useResumoVisitas(utilizador, { activo: authPronto, adiarMs: 1500 });
-  const porVisitar =
-    resumo && agentes.length > 0 ? agentesPorVisitar(agentes.length, resumo.agentesVisitadosEsteMes) : undefined;
-  if (erro) {
-    return (
-      <div className="hint" style={{ marginBottom: 12 }}>
-        Não foi possível carregar visitas da lista Controlo de visitas Agentes.
-      </div>
-    );
-  }
-
-  const valor = (n?: number) => (carregando || n === undefined ? "…" : formatarNumero(n));
-  return (
-    <>
-      <div className="section-title">Visitas<span className="link">{carregando ? "A carregar…" : "As suas visitas · 2 meses"}</span></div>
-      <div className="kpi-scroll">
-        <div className="kpi-card"><div className="kpi-icon kpi-azul" style={{ background: "#E5F3FB" }}><Icon name="pin" /></div><div className="num">{valor(resumo?.hoje)}</div><div className="label">Visitas hoje</div></div>
-        <div className="kpi-card"><div className="kpi-icon kpi-verde" style={{ background: "#E6F4E6" }}><Icon name="clipboard" /></div><div className="num">{valor(resumo?.esteMes)}</div><div className="label">Visitas este mês</div>{resumo && <Delta valor={resumo.esteMes - resumo.mesAnterior} sufixo="vs. período igual" />}</div>
-        <div className="kpi-card"><div className="kpi-icon kpi-magenta" style={{ background: "#FBE4EF" }}><Icon name="pin" /></div><div className="num">{valor(resumo?.agendadosHoje)}</div><div className="label">Agendadas hoje</div></div>
-        <div className="kpi-card"><div className="kpi-icon kpi-amarelo" style={{ background: "#FFF7D6" }}><Icon name="people" /></div><div className="num">{valor(porVisitar)}</div><div className="label">Por visitar (mês)</div></div>
-        <div className="kpi-card"><div className="kpi-icon kpi-azul" style={{ background: "#E5F3FB" }}><Icon name="pin" /></div><div className="num">{valor(resumo?.proximos7Dias)}</div><div className="label">Agendadas 7 dias</div></div>
-      </div>
-    </>
-  );
-}
-
-function ErroCarregamento({ tentarNovamente }: { tentarNovamente: () => void }) {
-  return (
-    <div className="empty-state">
-      Não foi possível carregar os dados. Verifique a ligação e tente novamente.
-      <div style={{ marginTop: 12 }}>
-        <button className="btn-secondary" style={{ width: "auto", marginTop: 0, padding: "8px 16px" }} onClick={tentarNovamente}>
-          Tentar novamente
-        </button>
-      </div>
-    </div>
-  );
-}
-
-function ErroIdentificacaoConsultor({ tentar }: { tentar: () => void }) {
-  return (
-    <div className="empty-state">
-      Não foi possível identificar o consultor no Power Apps. Feche a app, abra de novo ou use o botão abaixo.
-      <div style={{ marginTop: 12 }}>
-        <button type="button" className="btn-secondary" style={{ width: "auto", marginTop: 0, padding: "8px 16px" }} onClick={tentar}>
-          Tentar identificar
-        </button>
-      </div>
-    </div>
-  );
-}
-
-export function Dashboard() {
-  const { fase: faseAuth, utilizador, tentarIdentificar } = useEstadoAuth();
-  const authPronto = faseAuth === "ready";
-  const { agentes, carregando, progresso, erro, tentarNovamente } = useAgentesReais(utilizador, { activo: authPronto });
-  const indicadores = useMemo(() => indicadoresDashboard(agentes), [agentes]);
-  const provincias = useMemo(() => contarPorProvincia(agentes), [agentes]);
-  const actividades = useMemo(() => actividadeRecente(agentes, utilizador), [agentes, utilizador]);
-  const maxProvincia = provincias[0]?.total ?? 0;
-
-  if (faseAuth === "loading" && !utilizador) {
-    return <Carregando mensagem="A identificar o consultor no Power Apps…" />;
-  }
-  if (faseAuth === "error" && !utilizador) {
-    return <ErroIdentificacaoConsultor tentar={tentarIdentificar} />;
-  }
-  if (erro && agentes.length === 0) return <ErroCarregamento tentarNovamente={tentarNovamente} />;
-  if (carregando && agentes.length === 0) {
-    return (
-      <Carregando
-        mensagem={
-          progresso > 0
-            ? `A carregar a sua carteira… (${formatarNumero(progresso)})`
-            : "A carregar a sua carteira…"
-        }
-      />
-    );
-  }
-
-  return (
-    <>
-      <div className="section-title">
-        Indicadores da carteira
-        <span className="link">{carregando ? `${formatarNumero(agentes.length)} agentes` : `${formatarNumero(agentes.length)} na carteira`}</span>
-      </div>
-      <div className="kpi-scroll">
-        <div className="kpi-card"><div className="kpi-icon kpi-azul" style={{ background: "#E5F3FB" }}><Icon name="people" /></div><div className="num">{formatarNumero(indicadores.total)}</div><div className="label">Agentes na carteira</div><Delta valor={indicadores.novosEsteMes} sufixo="este mês" /></div>
-        <div className="kpi-card"><div className="kpi-icon kpi-verde" style={{ background: "#E6F4E6" }}><Icon name="user-check" /></div><div className="num">{formatarNumero(indicadores.comInvestimentos)}</div><div className="label">Com investimentos</div></div>
-        <div className="kpi-card"><div className="kpi-icon kpi-amarelo" style={{ background: "#FFF7D6" }}><Icon name="user-plus" /></div><div className="num">{formatarNumero(indicadores.novosEsteMes)}</div><div className="label">Novos este mês</div><Delta valor={indicadores.deltaNovos} /></div>
-        <div className="kpi-card"><div className="kpi-icon kpi-magenta" style={{ background: "#FBE4EF" }}><Icon name="clipboard" /></div><div className="num">{formatarNumero(indicadores.semInvestimentos)}</div><div className="label">Sem investimentos</div></div>
-        <div className="kpi-card"><div className="kpi-icon kpi-azul" style={{ background: "#E5F3FB" }}><Icon name="people" /></div><div className="num">{formatarNumero(indicadores.produto)}</div><div className="label">Agentes Produto</div></div>
-        <div className="kpi-card"><div className="kpi-icon kpi-amarelo" style={{ background: "#FFF7D6" }}><Icon name="people" /></div><div className="num">{formatarNumero(indicadores.zapadinha)}</div><div className="label">Agentes Zapadinha</div></div>
-      </div>
-      <IndicadoresVisitas />
-      <div className="cta-row">
-        <Link to="/captar" className="cta cta-captar"><Icon name="plus" /><span className="cta-label">CAPTAR</span><span className="cta-sub">Novo agente para a rede</span></Link>
-        <Link to="/visitar" className="cta cta-visitar"><Icon name="pin" /><span className="cta-label">VISITAR</span><span className="cta-sub">Registar visita a agente</span></Link>
-      </div>
-      <div className="cta-row">
-        <Link to="/rappel" className="cta cta-rappel"><Icon name="wallet" /><span className="cta-label">SIMULADOR DE RAPPEL</span><span className="cta-sub">Calcular comissão do agente</span></Link>
-      </div>
-      <div className="section-title">Agentes por Província<Link to="/agentes" className="link">Ver todos</Link></div>
-      <div className="card prov-list">
-        {provincias.length === 0 && <div className="empty-state" style={{ padding: 8 }}>Sem agentes na lista.</div>}
-        {provincias.map((p, i) => (
-          <div className="bar-row" key={p.provincia}>
-            <div className="prov" title={p.provincia}>{p.provincia}</div>
-            <div className="bar-track">
-              <div className="bar-fill" style={{ width: `${maxProvincia ? (p.total / maxProvincia) * 100 : 0}%`, background: CORES_BARRA[i % CORES_BARRA.length] }} />
-            </div>
-            <div className="val">{formatarNumero(p.total)}</div>
-          </div>
-        ))}
-      </div>
-      <div className="section-title">Actividade Recente<Link to="/agentes" className="link">Ver todos</Link></div>
-      <div className="card">
-        {actividades.length === 0 && <div className="empty-state" style={{ padding: 8 }}>Sem alterações recentes.</div>}
-        {actividades.map((item) => (
-          <Link to={`/perfil?agente=${item.codigoAgente}`} key={item.id} className="activity-item">
-            <div className="activity-icon activity-add" style={{ background: item.tipo === "captado" ? "#FFF7D6" : "#E5F3FB", color: item.tipo === "captado" ? "#8A6D00" : "var(--cor-azul)" }}>
-              <Icon name={item.tipo === "captado" ? "user-plus" : "user-check"} />
-            </div>
-            <div>
-              <div className="activity-title">{item.titulo}</div>
-              <div className="activity-sub">{item.subtitulo}</div>
-            </div>
-            <div className="activity-time">{item.quando}</div>
-          </Link>
-        ))}
-      </div>
-    </>
-  );
-}
 
 export function Captar() {
   return <CaptarWizard />;

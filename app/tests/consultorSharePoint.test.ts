@@ -109,6 +109,16 @@ test("outros consultores continuam iguais", async () => {
   assert.equal(porCodigo(101), null);
 });
 
+test("arranque: a 1.ª pintura usa o filtro exacto; a descoberta enriquece depois", async () => {
+  const sp = sharePoint(dados);
+  const exactos = valoresExactosConsultor(sebastiao);
+  const imediato = sp.porConsultor(exactos).filter((l) => mesmaPessoaQue(l.consultor, sebastiao)).map((l) => l.codigo);
+  assert.deepEqual(imediato, [104]);
+  const { agentes } = await carteira(sp, sebastiao);
+  assert.deepEqual(agentes, [101, 102, 103, 104, 105]);
+  assert.ok(sp.consultas <= 3, `descoberta fez ${sp.consultas} consultas`);
+});
+
 test("descoberta não percorre carteiras inteiras (valores vistos são excluídos)", async () => {
   const muitos: Linha[] = [
     ...Array.from({ length: 900 }, (_, i) => ({ codigo: 1000 + i, consultor: "Paulino Quicassa" })),

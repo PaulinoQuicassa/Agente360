@@ -1,8 +1,8 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, type ReactNode } from "react";
 import { HashRouter, Navigate, Route, Routes } from "react-router-dom";
 import { Layout } from "./Layout";
 
-const Dashboard = lazy(() => import("./screens").then((m) => ({ default: m.Dashboard })));
+const Dashboard = lazy(() => import("./Dashboard").then((m) => ({ default: m.Dashboard })));
 const Captar = lazy(() => import("./screens").then((m) => ({ default: m.Captar })));
 const Confirm = lazy(() => import("./screens").then((m) => ({ default: m.Confirm })));
 const Agentes = lazy(() => import("./screens").then((m) => ({ default: m.Agentes })));
@@ -14,29 +14,31 @@ const Rappel = lazy(() => import("./screens").then((m) => ({ default: m.Rappel }
 const Mais = lazy(() => import("./screens").then((m) => ({ default: m.Mais })));
 
 function ACarregarRota() {
-  return <div className="empty-state">A abrir…</div>;
+  return <div className="empty-state">A abrir o ecrã…</div>;
+}
+
+function Rota({ children }: { children: ReactNode }) {
+  return <Suspense fallback={<ACarregarRota />}>{children}</Suspense>;
 }
 
 export default function App() {
   return (
     <HashRouter>
-      <Suspense fallback={<ACarregarRota />}>
-        <Routes>
-          <Route element={<Layout />}>
-            <Route path="/" element={<Dashboard />} />
-            <Route path="/captar" element={<Captar />} />
-            <Route path="/confirm" element={<Confirm />} />
-            <Route path="/agentes" element={<Agentes />} />
-            <Route path="/perfil" element={<Perfil />} />
-            <Route path="/visitar" element={<Visitar />} />
-            <Route path="/checklist" element={<Checklist />} />
-            <Route path="/visita-concluida" element={<VisitaConcluida />} />
-            <Route path="/rappel" element={<Rappel />} />
-            <Route path="/mais" element={<Mais />} />
-            <Route path="*" element={<Navigate to="/" replace />} />
-          </Route>
-        </Routes>
-      </Suspense>
+      <Routes>
+        <Route element={<Layout />}>
+          <Route path="/" element={<Rota><Dashboard /></Rota>} />
+          <Route path="/captar" element={<Rota><Captar /></Rota>} />
+          <Route path="/confirm" element={<Rota><Confirm /></Rota>} />
+          <Route path="/agentes" element={<Rota><Agentes /></Rota>} />
+          <Route path="/perfil" element={<Rota><Perfil /></Rota>} />
+          <Route path="/visitar" element={<Rota><Visitar /></Rota>} />
+          <Route path="/checklist" element={<Rota><Checklist /></Rota>} />
+          <Route path="/visita-concluida" element={<Rota><VisitaConcluida /></Rota>} />
+          <Route path="/rappel" element={<Rota><Rappel /></Rota>} />
+          <Route path="/mais" element={<Rota><Mais /></Rota>} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Route>
+      </Routes>
     </HashRouter>
   );
 }
