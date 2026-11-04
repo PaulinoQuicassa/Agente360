@@ -80,6 +80,20 @@ export function Confirm() {
         <div className="info-row"><span className="k">Nome</span><span className="v">{dados.nome}</span></div>
         <div className="info-row"><span className="k">Tipo</span><span className="v">{dados.tipoAgente}</span></div>
         <div className="info-row"><span className="k">Estado</span><span className="v"><span className={`badge ${badgeClassAgente(dados.estado)}`}>{dados.estado}</span></span></div>
+        <div className="info-row"><span className="k">Local</span><span className="v">{[dados.municipio, dados.provincia, dados.zona, dados.eixo].filter(Boolean).join(" · ")}</span></div>
+        {dados.morada && <div className="info-row"><span className="k">Morada</span><span className="v">{dados.morada}</span></div>}
+        <div className="info-row"><span className="k">Contacto</span><span className="v">{dados.contacto}{dados.contactoAlt ? ` · ${dados.contactoAlt}` : ""}</span></div>
+        {dados.email && <div className="info-row"><span className="k">Email</span><span className="v">{dados.email}</span></div>}
+        {dados.latitude != null && dados.longitude != null && (
+          <div className="info-row"><span className="k">GPS</span><span className="v">{dados.latitude.toFixed(5)}, {dados.longitude.toFixed(5)}</span></div>
+        )}
+        <div className="info-row">
+          <span className="k">Outra operadora</span>
+          <span className="v">{dados.outraOperadora === "sim" ? dados.operadora || "Sim" : dados.outraOperadora === "nao" ? "Não" : "—"}</span>
+        </div>
+        {dados.capitalPrimeiraCompra && (
+          <div className="info-row"><span className="k">1ª compra</span><span className="v">{dados.capitalPrimeiraCompra} AOA</span></div>
+        )}
         {dados.anexosGravados != null && dados.anexosGravados > 0 && (
           <div className="info-row"><span className="k">Anexos</span><span className="v">{dados.anexosGravados} ficheiro(s) na lista</span></div>
         )}
@@ -491,8 +505,19 @@ function VisitarForm({
           </div>
           <div className="field">
             <label>Contacto do agente</label>
-            <input type="tel" placeholder="9XX XXX XXX" value={contactoAgente} onChange={(e) => setContactoAgente(e.target.value)} />
-            <div className="hint">Preenchido a partir da BD; pode corrigir no local se necessário.</div>
+            <input
+              type="tel"
+              inputMode="tel"
+              autoComplete="tel"
+              placeholder="9XX XXX XXX"
+              value={contactoAgente}
+              onChange={(e) => setContactoAgente(e.target.value)}
+            />
+            <div className="hint">
+              {contactoAgente.trim()
+                ? "Telefone do agente na BD; pode corrigir no local se necessário."
+                : "Este agente não tem telefone na BD — indique o número no local."}
+            </div>
           </div>
           <div className="agent-item" style={{ cursor: "default", marginBottom: 12 }}>
             <div className="agent-avatar">{iniciais(agente.nome)}</div>

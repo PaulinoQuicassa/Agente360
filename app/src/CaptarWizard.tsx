@@ -4,6 +4,7 @@ import { AnexosCaptacao } from "./AnexosCaptacao";
 import { abrirEmailSuporteCaptacao } from "./captacaoConfig";
 import { resolverProvinciaCatalogo } from "./dados/provinciasAngola";
 import { useUtilizadorAtual } from "./auth";
+import { obterGeolocalizacaoVisita } from "./geolocalizacao";
 import {
   TIPOS_AGENTE,
   buscarGeoProvinciaBd,
@@ -11,9 +12,10 @@ import {
   eixosDaZona,
   formatarMoeda,
   municipiosDaProvincia,
-  proximoCodigoAgente,
+  obterProximoCodigoAgente,
   provincasDosAgentes,
   type GeoProvinciaBd,
+  type OrigemLocalizacao,
   type TipoAgente,
   useAgentesReais,
 } from "./sharepoint";
@@ -64,6 +66,9 @@ export interface DadosCaptarCompleto {
   outraOperadora: "" | "sim" | "nao";
   operadora: string;
   capitalPrimeiraCompra: string;
+  latitude?: number;
+  longitude?: number;
+  origemLocalizacao?: OrigemLocalizacao;
 }
 
 const FORM_INICIAL: DadosCaptarCompleto = {
@@ -106,6 +111,8 @@ export function CaptarWizard() {
   const [anexos, setAnexos] = useState<File[]>([]);
   const [geoBd, setGeoBd] = useState<GeoProvinciaBd | null>(null);
   const [geoCarregando, setGeoCarregando] = useState(false);
+  const [gpsAObter, setGpsAObter] = useState(false);
+  const [erroGps, setErroGps] = useState("");
 
   const provincias = useMemo(() => {
     const conjunto = new Set<string>();
@@ -204,6 +211,28 @@ export function CaptarWizard() {
     irPara(Math.max(etapa - 1, 0));
   }
 
+  async function obterGpsCaptacao() {
+    setErroGps("");
+    setGpsAObter(true);
+    const resultado = await obterGeolocalizacaoVisita();
+    setGpsAObter(false);
+    if (!resultado.ok) {
+      setErroGps(resultado.mensagem);
+      return;
+    }
+    setForm((f) => ({
+      ...f,
+      latitude: resultado.latitude,
+      longitude: resultado.longitude,
+      origemLocalizacao: "gps",
+    }));
+  }
+
+  function limparGpsCaptacao() {
+    setErroGps("");
+    setForm((f) => ({ ...f, latitude: undefined, longitude: undefined, origemLocalizacao: undefined }));
+  }
+
   async function submeter(e: FormEvent) {
     e.preventDefault();
     for (let i = 0; i < ETAPAS.length - 1; i += 1) {
@@ -222,23 +251,30 @@ export function CaptarWizard() {
 
     try {
       const provinciaGravar = resolverProvinciaCatalogo(form.provincia) || form.provincia;
+      const codigoAgente = await obterProximoCodigoAgente().catch(() =>
+        agentes.reduce((max, a) => Math.max(max, a.codigoAgente), 0) + 1,
+      );
       const { agente: criado, anexosGravados } = await criarAgenteComAnexos(
         {
-          codigoAgente: proximoCodigoAgente(agentes),
+          codigoAgente,
           nome: form.nome,
           provincia: provinciaGravar,
           municipio: form.municipio,
           tipoAgente: form.tipoAgente,
-          email: form.email,
+          email: form.email.trim() || undefined,
           contacto: form.contacto.trim(),
           contactoAlt: form.contactoAlt.trim() || undefined,
           morada: form.morada.trim() || undefined,
           regiao: form.regiao.trim() || undefined,
           zona: form.zona.trim() || undefined,
           eixo: form.eixo.trim() || undefined,
+          latitude: form.latitude,
+          longitude: form.longitude,
+          origemLocalizacao: form.origemLocalizacao,
           outraOperadora: form.outraOperadora === "sim" ? true : form.outraOperadora === "nao" ? false : undefined,
           operadora: form.outraOperadora === "sim" ? form.operadora.trim() : undefined,
           capitalPrimeiraCompra: capital != null && Number.isFinite(capital) ? capital : undefined,
+          anexos: anexos.map((f) => f.name),
           consultor: utilizador?.nome?.trim() || utilizador?.email?.trim(),
         },
         anexos,
@@ -343,6 +379,28 @@ export function CaptarWizard() {
           <div className="field">
             <label>Morada</label>
             <input type="text" placeholder="Rua, bairro, referência…" value={form.morada} onChange={(e) => actualizar("morada", e.target.value)} />
+          </div>
+          <div className="field">
+            <label>GPS do ponto (opcional)</label>
+            {form.latitude != null && form.longitude != null ? (
+              <div className="hint">
+                {form.latitude.toFixed(5)}, {form.longitude.toFixed(5)}
+                {form.origemLocalizacao ? ` · ${form.origemLocalizacao}` : ""}
+              </div>
+            ) : (
+              <div className="hint">Se estiver no ponto de venda, grave as coordenadas na BD.</div>
+            )}
+            <div className="wizard-nav" style={{ marginTop: 8 }}>
+              <button type="button" className="btn-secondary" onClick={obterGpsCaptacao} disabled={gpsAObter || aGravar}>
+                {gpsAObter ? "A obter GPS…" : form.latitude != null ? "Actualizar GPS" : "Obter localização GPS"}
+              </button>
+              {form.latitude != null && (
+                <button type="button" className="btn-secondary" onClick={limparGpsCaptacao} disabled={aGravar}>
+                  Limpar GPS
+                </button>
+              )}
+            </div>
+            {erroGps && <div className="hint" style={{ color: "var(--cor-erro)" }}>{erroGps}</div>}
           </div>
         </>
       )}
@@ -456,8 +514,13 @@ export function CaptarWizard() {
           <div className="resumo-captacao">
             <p><b>{form.nome}</b> · {form.tipoAgente}</p>
             <p>{form.municipio}, {form.provincia}{form.zona ? ` · ${form.zona}` : ""}{form.eixo ? ` / ${form.eixo}` : ""}</p>
+            {form.morada && <p>Morada: {form.morada}</p>}
+            {form.regiao && <p>Região: {form.regiao}</p>}
             <p>Contacto: {form.contacto}{form.contactoAlt ? ` · ${form.contactoAlt}` : ""}</p>
             {form.email && <p>Email: {form.email}</p>}
+            {form.latitude != null && form.longitude != null && (
+              <p>GPS: {form.latitude.toFixed(5)}, {form.longitude.toFixed(5)}</p>
+            )}
             <p>
               Outra operadora: {form.outraOperadora === "sim" ? form.operadora || "Sim" : form.outraOperadora === "nao" ? "Não" : "—"}
             </p>

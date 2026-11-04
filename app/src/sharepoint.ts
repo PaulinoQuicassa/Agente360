@@ -3,11 +3,19 @@ import { BD_Agentes_PalhativaService, type BD_Agentes_PalhativaModel } from "./g
 import { municipiosOficiaisAngola } from "./dados/municipiosAngola";
 import { resolverProvinciaCatalogo } from "./dados/provinciasAngola";
 import { registarErro, registarEtapa } from "./diagnostico";
+import { contactoPrincipalAgente } from "./contactoAgente";
 import { formatarData, formatarMoeda, formatarNumero, iniciais } from "./formatacao";
 import { descobrirGrafiasConsultor, mesmaPessoa, mesmaPessoaQue, valoresExactosConsultor } from "./identidade";
+import {
+  camposEmFaltaNoItem,
+  camposEscritaAgente,
+  validarCamposNotasAgente,
+} from "./payloadAgente";
 import { ERRO_FORA_DO_HOST, dentroDoPowerApps } from "./powerHost";
 
+export { contactoPrincipalAgente };
 export { formatarData, formatarMoeda, formatarNumero, iniciais };
+export { validarCamposNotasAgente };
 
 /**
  * Espelha a lista SharePoint real "BD_Agentes_Palhativa"
@@ -39,11 +47,6 @@ export type OrigemLocalizacao = "gps" | "pesquisa" | "mapa";
 
 export function badgeClassAgente(estado: EstadoAgente): string {
   return estado === "Ag-C-Investimentos" ? "badge-verde" : "badge-cinza";
-}
-
-/** Telefone ou e-mail conhecido na BD (notas comerciais field_13 ou Email). */
-export function contactoPrincipalAgente(agente: Agente): string {
-  return [agente.contacto, agente.contactoAlt, agente.email].find((v) => v?.trim())?.trim() ?? "";
 }
 
 export interface Agente {
@@ -710,68 +713,6 @@ export interface DadosNovoAgente {
   anexos?: string[];
 }
 
-const LIMITE_CAMPO_TEXTO = 255;
-
-function cortarCampo(texto: string, max = LIMITE_CAMPO_TEXTO): string {
-  const t = texto.trim();
-  return t.length <= max ? t : `${t.slice(0, max - 1)}…`;
-}
-
-function textoNotasComerciais(
-  dados: Pick<DadosNovoAgente, "contacto" | "contactoAlt" | "outraOperadora" | "operadora" | "capitalPrimeiraCompra" | "anexos">,
-): string {
-  const partes: string[] = [];
-  if (dados.contacto) partes.push(`Tel ${dados.contacto}`);
-  if (dados.contactoAlt) partes.push(`Tel2 ${dados.contactoAlt}`);
-  if (dados.outraOperadora) partes.push(`Operadora: ${dados.operadora?.trim() || "sim"}`);
-  else if (dados.outraOperadora === false) partes.push("Operadora: não");
-  if (dados.capitalPrimeiraCompra != null && Number.isFinite(dados.capitalPrimeiraCompra)) {
-    partes.push(`1ª compra ${dados.capitalPrimeiraCompra} AOA`);
-  }
-  if (dados.anexos?.length) partes.push(`Anexos: ${dados.anexos.join(", ")}`);
-  return partes.join(" · ");
-}
-
-function textoNotasLocal(
-  dados: Pick<DadosNovoAgente, "morada" | "latitude" | "longitude" | "origemLocalizacao">,
-): string {
-  const partes: string[] = [];
-  if (dados.morada?.trim()) partes.push(dados.morada.trim());
-  if (dados.latitude != null && dados.longitude != null) {
-    const origem = dados.origemLocalizacao ? ` ${dados.origemLocalizacao}` : "";
-    partes.push(`GPS ${dados.latitude.toFixed(5)},${dados.longitude.toFixed(5)}${origem}`);
-  }
-  return partes.join(" · ");
-}
-
-/** Valida campos de notas antes de gravar — evita truncamento silencioso no SharePoint. */
-export function validarCamposNotasAgente(
-  dados: Pick<
-    DadosNovoAgente,
-    "contacto" | "contactoAlt" | "outraOperadora" | "operadora" | "capitalPrimeiraCompra" | "anexos" | "morada" | "latitude" | "longitude" | "origemLocalizacao"
-  >,
-): string | null {
-  const comercial = textoNotasComerciais(dados);
-  const local = textoNotasLocal(dados);
-  if (comercial.length > LIMITE_CAMPO_TEXTO) {
-    return "Resumo comercial demasiado longo (telefones, operadora ou lista de anexos). Reduza o texto ou remova anexos da lista.";
-  }
-  if (local.length > LIMITE_CAMPO_TEXTO) {
-    return "Morada ou localização demasiado longa para a lista. Encurte a morada.";
-  }
-  return null;
-}
-
-function notasComerciais(dados: Pick<DadosNovoAgente, "contacto" | "contactoAlt" | "outraOperadora" | "operadora" | "capitalPrimeiraCompra" | "anexos">): string | undefined {
-  const texto = textoNotasComerciais(dados);
-  return texto ? cortarCampo(texto) : undefined;
-}
-
-function notasLocal(dados: Pick<DadosNovoAgente, "morada" | "latitude" | "longitude" | "origemLocalizacao">): string | undefined {
-  const texto = textoNotasLocal(dados);
-  return texto ? cortarCampo(texto) : undefined;
-}
-
 export async function criarAgente(dados: DadosNovoAgente): Promise<Agente> {
   const erroNotas = validarCamposNotasAgente(dados);
   if (erroNotas) throw new Error(erroNotas);
@@ -784,28 +725,31 @@ export async function criarAgente(dados: DadosNovoAgente): Promise<Agente> {
   }
 
   const agora = new Date().toISOString();
-  const resultado = await BD_Agentes_PalhativaService.create({
-    Title: String(codigoAgente),
-    field_1: dados.nome.trim(),
-    field_2: dados.provincia,
-    field_3: dados.municipio,
-    field_4: dados.tipoAgente,
-    field_5: dados.consultor?.trim() || undefined,
-    field_8: dados.regiao?.trim() || undefined,
-    field_9: dados.zona?.trim() || undefined,
-    field_10: dados.eixo?.trim() || undefined,
-    field_13: notasComerciais(dados),
-    field_15: notasLocal(dados),
-    field_17: STATUS_AGENTE[1],
-    field_16: agora,
-    Email: dados.email?.trim() || undefined,
+  const esperado = camposEscritaAgente({
+    ...dados,
+    codigoAgente,
+    dataCaptacao: agora,
+    estado: STATUS_AGENTE[1],
   });
+  const resultado = await BD_Agentes_PalhativaService.create(esperado);
   if (!resultado.success || !resultado.data) {
     throw resultado.error ?? new Error("Não foi possível gravar o agente no SharePoint.");
   }
+
+  const id = String(resultado.data.ID ?? "");
+  let gravado = resultado.data;
+  if (id) {
+    const relido = await BD_Agentes_PalhativaService.get(id);
+    if (relido.success && relido.data) gravado = relido.data;
+    const emFalta = camposEmFaltaNoItem(esperado, gravado as unknown as Record<string, unknown>);
+    if (Object.keys(emFalta).length) {
+      const correcao = await BD_Agentes_PalhativaService.update(id, emFalta);
+      if (correcao.success && correcao.data) gravado = correcao.data;
+    }
+  }
+
   invalidarCacheAgentes();
-  const agente = mapearAgente(resultado.data);
-  return agente;
+  return mapearAgente(gravado);
 }
 
 /** Cria o agente e anexa ficheiros ao item SharePoint (se fornecidos). */
@@ -813,7 +757,8 @@ export async function criarAgenteComAnexos(
   dados: DadosNovoAgente,
   ficheiros?: File[],
 ): Promise<{ agente: Agente; anexosGravados: number }> {
-  const agente = await criarAgente(dados);
+  const nomes = ficheiros?.map((f) => f.name.replace(/[\\/:*?"<>|]/g, "_") || "documento") ?? [];
+  const agente = await criarAgente({ ...dados, anexos: nomes.length ? nomes : dados.anexos });
   if (!ficheiros?.length) return { agente, anexosGravados: 0 };
   const { anexarFicheirosAoAgente } = await import("./anexosAgente");
   const anexosGravados = await anexarFicheirosAoAgente(agente.id, ficheiros);
@@ -824,18 +769,13 @@ export async function actualizarAgente(id: number, dados: Omit<DadosNovoAgente, 
   const erroNotas = validarCamposNotasAgente(dados);
   if (erroNotas) throw new Error(erroNotas);
 
-  const resultado = await BD_Agentes_PalhativaService.update(String(id), {
-    field_1: dados.nome.trim(),
-    field_2: dados.provincia,
-    field_3: dados.municipio,
-    field_4: dados.tipoAgente,
-    field_8: dados.regiao?.trim() || undefined,
-    field_9: dados.zona?.trim() || undefined,
-    field_10: dados.eixo?.trim() || undefined,
-    field_13: notasComerciais(dados),
-    field_15: notasLocal(dados),
-    Email: dados.email?.trim() || undefined,
+  const esperado = camposEscritaAgente({
+    ...dados,
+    codigoAgente: 0,
+    consultor: undefined,
   });
+  const { Title: _titulo, field_5: _consultor, field_16: _data, field_17: _estado, ...campos } = esperado;
+  const resultado = await BD_Agentes_PalhativaService.update(String(id), campos);
   if (!resultado.success || !resultado.data) {
     throw resultado.error ?? new Error("Não foi possível actualizar o agente no SharePoint.");
   }
