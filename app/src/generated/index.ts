@@ -4,10 +4,12 @@
  */
 
 // Models
+export * as Agentes_Captados_A360Model from './models/Agentes_Captados_A360Model';
 export * as BD_Agentes_PalhativaModel from './models/BD_Agentes_PalhativaModel';
 export * as CommonModels from './models/CommonModels';
 export * as ControlodevisitasAgentesModel from './models/ControlodevisitasAgentesModel';
 
 // Services
+export * from './services/Agentes_Captados_A360Service';
 export * from './services/BD_Agentes_PalhativaService';
 export * from './services/ControlodevisitasAgentesService';

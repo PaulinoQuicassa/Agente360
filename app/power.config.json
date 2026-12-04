@@ -15,7 +15,8 @@
       "displayName": "SharePoint",
       "dataSources": [
         "bd_agentes_palhativa",
-        "controlodevisitasagentes"
+        "controlodevisitasagentes",
+        "agentes_captados_a360"
       ],
       "dataSets": {
         "https://zapcoao.sharepoint.com/sites/AgentesAO": {
@@ -25,6 +26,9 @@
             },
             "controlodevisitasagentes": {
               "tableName": "Controlo de visitas Agentes"
+            },
+            "agentes_captados_a360": {
+              "tableName": "Agentes_Captados_A360"
             }
           }
         }

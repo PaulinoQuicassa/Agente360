@@ -53,12 +53,46 @@ export function ErroCarregamento({ tentarNovamente }: { tentarNovamente: () => v
 }
 
 export function ErroIdentificacaoConsultor({ tentar }: { tentar: () => void }) {
+  const { entrarComoAdmin } = useEstadoAuth();
+  const [emailAdmin, setEmailAdmin] = useState("");
+  const [erroAdmin, setErroAdmin] = useState("");
+
+  function confirmarAdmin() {
+    setErroAdmin("");
+    if (!entrarComoAdmin(emailAdmin)) {
+      setErroAdmin("E-mail não autorizado como administrador da solução.");
+      return;
+    }
+  }
+
   return (
     <div className="empty-state">
-      Não foi possível identificar o consultor no Power Apps. Feche a app, abra de novo ou use o botão abaixo.
+      Não foi possível identificar o consultor automaticamente no Power Apps. Feche a app, abra de novo pelo player
+      (make.powerapps.com → Apps → Agente 360 → Play) e use «Tentar identificar».
       <div style={{ marginTop: 12 }}>
         <button type="button" className="btn-secondary" style={{ width: "auto", marginTop: 0, padding: "8px 16px" }} onClick={tentar}>
           Tentar identificar
+        </button>
+      </div>
+      <div className="card" style={{ marginTop: 16, textAlign: "left" }}>
+        <div className="section-title" style={{ marginTop: 0 }}>Administrador / maker</div>
+        <p className="hint" style={{ marginBottom: 8 }}>
+          Se é o criador da solução e o Power Apps não devolveu a sessão, introduza o e-mail Entra autorizado
+          (ex.: paulino.quicassa@zap.co.ao). A gravação no SharePoint continua a usar a sua conta Microsoft.
+        </p>
+        <div className="field">
+          <label>E-mail administrador</label>
+          <input
+            type="email"
+            value={emailAdmin}
+            onChange={(e) => setEmailAdmin(e.target.value)}
+            placeholder="paulino.quicassa@zap.co.ao"
+            autoComplete="username"
+          />
+        </div>
+        {erroAdmin && <div className="hint" style={{ color: "var(--cor-erro)" }}>{erroAdmin}</div>}
+        <button type="button" className="btn-primary" style={{ marginTop: 8 }} onClick={confirmarAdmin}>
+          Continuar como administrador
         </button>
       </div>
     </div>

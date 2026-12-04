@@ -1,9 +1,18 @@
 /** Destinatário do pedido de criação/validação do agente captado. */
-export const EMAIL_SUPORTE_COMERCIAL =
-  (import.meta.env.VITE_EMAIL_SUPORTE_COMERCIAL as string | undefined)?.trim() || "suportecomercial@zap.co.ao";
+function emailSuportePorDefeito(): string {
+  try {
+    const valor = (import.meta as ImportMeta & { env?: { VITE_EMAIL_SUPORTE_COMERCIAL?: string } }).env
+      ?.VITE_EMAIL_SUPORTE_COMERCIAL;
+    return valor?.trim() || "suportecomercial@zap.co.ao";
+  } catch {
+    return "suportecomercial@zap.co.ao";
+  }
+}
+
+export const EMAIL_SUPORTE_COMERCIAL = emailSuportePorDefeito();
 
 export function urlItemAgenteSharePoint(id: number): string {
-  return `https://zapcoao.sharepoint.com/sites/AgentesAO/Lists/BD_Agentes_Palhativa/DispForm.aspx?ID=${id}`;
+  return `https://zapcoao.sharepoint.com/sites/AgentesAO/Lists/Agentes_Captados_A360/DispForm.aspx?ID=${id}`;
 }
 
 export interface ResumoEmailCaptacao {
@@ -18,9 +27,8 @@ export interface ResumoEmailCaptacao {
   quantidadeAnexos: number;
 }
 
-/** Abre o Outlook (Web) com e-mail pré-preenchido para o suporte comercial. */
-export function abrirEmailSuporteCaptacao(resumo: ResumoEmailCaptacao): void {
-  const linhas = [
+export function corpoEmailSuporteCaptacao(resumo: ResumoEmailCaptacao): string {
+  return [
     "Olá, Suporte Comercial,",
     "",
     "Foi registada uma nova captação de agente na app Agente 360. Solicitamos a criação/validação do agente na rede.",
@@ -34,17 +42,23 @@ export function abrirEmailSuporteCaptacao(resumo: ResumoEmailCaptacao): void {
     resumo.consultor ? `Consultor (captador): ${resumo.consultor}` : "",
     `Registo SharePoint (ID ${resumo.idSharePoint}): ${urlItemAgenteSharePoint(resumo.idSharePoint)}`,
     resumo.quantidadeAnexos > 0
-      ? `Documentos: ${resumo.quantidadeAnexos} ficheiro(s) anexado(s) ao item na lista BD_Agentes_Palhativa.`
+      ? `Documentos: ${resumo.quantidadeAnexos} ficheiro(s) anexado(s) ao item na lista Agentes_Captados_A360.`
       : "Documentos: nenhum anexo.",
     "",
     "Com os melhores cumprimentos,",
     "Agente 360",
-  ].filter(Boolean);
+  ]
+    .filter(Boolean)
+    .join("\r\n");
+}
 
+/** Abre o Outlook (Web) com e-mail pré-preenchido. Devolve false se o popup foi bloqueado. */
+export function abrirEmailSuporteCaptacao(resumo: ResumoEmailCaptacao): boolean {
   const deeplink = new URL("https://outlook.office.com/mail/deeplink/compose");
   deeplink.searchParams.set("to", EMAIL_SUPORTE_COMERCIAL);
   deeplink.searchParams.set("subject", `Captação Agente 360 — ${resumo.codigoAgente} — ${resumo.nome}`);
-  deeplink.searchParams.set("body", linhas.join("\r\n"));
+  deeplink.searchParams.set("body", corpoEmailSuporteCaptacao(resumo));
 
-  window.open(deeplink.toString(), "_blank", "noopener,noreferrer");
+  const janela = window.open(deeplink.toString(), "_blank", "noopener,noreferrer");
+  return janela != null;
 }

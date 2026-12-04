@@ -1,8 +1,12 @@
 import { getClient } from "@microsoft/power-apps/data";
 import { dataSourcesInfo } from "../.power/schemas/appschemas/dataSourcesInfo";
+import { prepararFicheirosAnexo, sanitizarNomeAnexo } from "./anexosNomes.ts";
 import { dentroDoPowerApps } from "./powerHost";
 
-const DATA_SOURCE = "bd_agentes_palhativa";
+export { sanitizarNomeAnexo, prepararFicheirosAnexo } from "./anexosNomes.ts";
+
+/** Anexos da captação vão para a lista dedicada (não BD_Agentes_Palhativa). */
+const DATA_SOURCE = "agentes_captados_a360";
 
 async function ficheiroParaBase64(ficheiro: File): Promise<string> {
   const buffer = await ficheiro.arrayBuffer();
@@ -30,18 +34,19 @@ async function tentarOperacaoAnexo(operacao: OperacaoAnexo): Promise<boolean> {
 }
 
 /**
- * Anexa ficheiros ao item da lista BD_Agentes_Palhativa (HasAttachments).
- * Tenta variantes de operação do conector SharePoint até uma funcionar.
+ * Anexa vários ficheiros (PDF, Office, fotos/câmara) ao item Agentes_Captados_A360.
+ * Nomes são tornados únicos para evitar falha do SharePoint em fotos repetidas.
  */
 export async function anexarFicheirosAoAgente(itemId: number, ficheiros: File[]): Promise<number> {
   if (!ficheiros.length || !dentroDoPowerApps()) return 0;
 
+  const preparados = prepararFicheirosAnexo(ficheiros);
   let gravados = 0;
   const id = String(itemId);
 
-  for (const ficheiro of ficheiros) {
+  for (const ficheiro of preparados) {
     const fileContent = await ficheiroParaBase64(ficheiro);
-    const nome = ficheiro.name.replace(/[\\/:*?"<>|]/g, "_") || "documento";
+    const nome = sanitizarNomeAnexo(ficheiro.name);
 
     const tentativas: OperacaoAnexo[] = [
       {

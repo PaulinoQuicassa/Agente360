@@ -7,6 +7,8 @@ export interface DadosNotasComerciais {
   outraOperadora?: boolean;
   operadora?: string;
   capitalPrimeiraCompra?: number;
+  produtosConcorrente?: string;
+  motivoInteresseZap?: string;
   anexos?: string[];
 }
 

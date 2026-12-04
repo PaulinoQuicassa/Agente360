@@ -1,16 +1,18 @@
 import { useEffect, useState } from "react";
-import { BD_Agentes_PalhativaService, type BD_Agentes_PalhativaModel } from "./generated";
+import {
+  Agentes_Captados_A360Service,
+  BD_Agentes_PalhativaService,
+  type Agentes_Captados_A360Model,
+  type BD_Agentes_PalhativaModel,
+} from "./generated";
 import { municipiosOficiaisAngola } from "./dados/municipiosAngola";
 import { resolverProvinciaCatalogo } from "./dados/provinciasAngola";
 import { registarErro, registarEtapa } from "./diagnostico";
 import { contactoPrincipalAgente } from "./contactoAgente";
 import { formatarData, formatarMoeda, formatarNumero, iniciais } from "./formatacao";
 import { descobrirGrafiasConsultor, mesmaPessoa, mesmaPessoaQue, valoresExactosConsultor } from "./identidade";
-import {
-  camposEmFaltaNoItem,
-  camposEscritaAgente,
-  validarCamposNotasAgente,
-} from "./payloadAgente";
+import { camposEscritaAgente, validarCamposNotasAgente } from "./payloadAgente";
+import { camposEscritaCaptacao } from "./payloadCaptacao";
 import { ERRO_FORA_DO_HOST, dentroDoPowerApps } from "./powerHost";
 
 export { contactoPrincipalAgente };
@@ -81,6 +83,8 @@ export interface Agente {
   outraOperadora?: boolean;
   operadora?: string;
   capitalPrimeiraCompra?: number;
+  produtosConcorrente?: string;
+  motivoInteresseZap?: string;
   anexos?: string[];
   temAnexos?: boolean;
 }
@@ -364,8 +368,30 @@ async function carregarPaginasCarteira(filtroConsultor: string, utilizador: Util
   return [...porId.values()];
 }
 
+async function carregarPaginasRedeAdmin(): Promise<Agente[]> {
+  const porId = new Map<number, Agente>();
+  let ultimoId = 0;
+  for (let pag = 0; pag < MAX_PAGINAS; pag += 1) {
+    registarEtapa(`A carregar a rede (admin, página ${pag + 1}, ${porId.size} agentes)`);
+    const pagina = await buscarPaginaAgentes(undefined, ultimoId);
+    if (!pagina.length) break;
+    for (const a of pagina) porId.set(a.id, a);
+    ultimoId = pagina.reduce((max, a) => Math.max(max, a.id), ultimoId);
+    substituirCacheCarteira([...porId.values()]);
+    if (pagina.length < TAMANHO_PAGINA) break;
+  }
+  return [...porId.values()];
+}
+
 async function buscarAgentesCarteira(utilizador: UtilizadorConsultor): Promise<Agente[]> {
   if (!dentroDoPowerApps()) throw new Error(ERRO_FORA_DO_HOST);
+
+  const { eAdminRede } = await import("./adminRede");
+  if (eAdminRede(utilizador)) {
+    const listaAdmin = await carregarPaginasRedeAdmin();
+    substituirCacheCarteira(listaAdmin);
+    return listaAdmin;
+  }
 
   const descoberta = resolverFiltroConsultor(utilizador);
   const filtroRapido = filtroConsultorField5(utilizador);
@@ -660,30 +686,37 @@ export function invalidarCacheAgentes() {
 }
 
 /** Próximo código sem descarregar toda a lista. */
+async function maxCodigoEmLista(
+  getAll: (opcoes: { top: number; orderBy: string[]; select: string[] }) => Promise<{
+    success: boolean;
+    data: { ID?: number; Title?: string; CodigoAgente?: number }[];
+  }>,
+  select: string[],
+  lerCodigo: (raw: { Title?: string; CodigoAgente?: number }) => number,
+): Promise<number> {
+  let maximo = 0;
+  const resultado = await comTimeout(getAll({ top: 500, orderBy: ["ID desc"], select }), 12000);
+  if (!resultado.success) return 0;
+  for (const raw of resultado.data) maximo = Math.max(maximo, lerCodigo(raw));
+  return maximo;
+}
+
+/** Próximo código: maior entre BD Palhativa (só leitura) e lista de captados. */
 export async function obterProximoCodigoAgente(): Promise<number> {
   if (!dentroDoPowerApps()) return 1;
-  let maximo = 0;
-  let ultimoId = 0;
-  for (let pag = 0; pag < 4; pag += 1) {
-    const resultado = await comTimeout(
-      BD_Agentes_PalhativaService.getAll({
-        top: TAMANHO_PAGINA,
-        orderBy: ["ID desc"],
-        filter: ultimoId > 0 ? `ID lt ${ultimoId}` : undefined,
-        select: ["ID", "Title"],
-      }),
-      12000,
-    );
-    if (!resultado.success || !resultado.data.length) break;
-    for (const raw of resultado.data) {
-      maximo = Math.max(maximo, Number(raw.Title) || 0);
-    }
-    const ids = resultado.data.map((r) => r.ID ?? 0).filter((id) => id > 0);
-    if (!ids.length) break;
-    ultimoId = Math.min(...ids);
-    if (resultado.data.length < TAMANHO_PAGINA) break;
-  }
-  return maximo + 1;
+  const [maxPalhativa, maxCaptados] = await Promise.all([
+    maxCodigoEmLista(
+      (o) => BD_Agentes_PalhativaService.getAll(o) as never,
+      ["ID", "Title"],
+      (r) => Number(r.Title) || 0,
+    ).catch(() => 0),
+    maxCodigoEmLista(
+      (o) => Agentes_Captados_A360Service.getAll(o) as never,
+      ["ID", "Title", "CodigoAgente"],
+      (r) => Number(r.CodigoAgente) || Number(r.Title) || 0,
+    ).catch(() => 0),
+  ]);
+  return Math.max(maxPalhativa, maxCaptados) + 1;
 }
 
 export function agenteEmCache(codigoAgente: number): Agente | undefined {
@@ -709,60 +742,170 @@ export interface DadosNovoAgente {
   outraOperadora?: boolean;
   operadora?: string;
   capitalPrimeiraCompra?: number;
+  produtosConcorrente?: string;
+  motivoInteresseZap?: string;
   consultor?: string;
   anexos?: string[];
 }
 
-export async function criarAgente(dados: DadosNovoAgente): Promise<Agente> {
-  const erroNotas = validarCamposNotasAgente(dados);
-  if (erroNotas) throw new Error(erroNotas);
+function mapearAgenteCaptado(raw: Agentes_Captados_A360Model.Agentes_Captados_A360Read): Agente {
+  const codigo = Number(raw.CodigoAgente) || Number(raw.Title) || 0;
+  return {
+    id: Number(raw.ID) || 0,
+    codigoAgente: codigo,
+    nome: String(raw.Nome ?? "").trim() || "(sem nome)",
+    provincia: String(raw.Provincia ?? ""),
+    municipio: String(raw.Municipio ?? ""),
+    tipoAgente: paraTipoAgente(raw.TipoAgente),
+    estado: paraEstado(raw.EstadoCaptacao),
+    consultor: raw.Consultor || undefined,
+    email: raw.EmailAgente || undefined,
+    contacto: raw.Contacto || undefined,
+    contactoAlt: raw.ContactoAlt || undefined,
+    morada: raw.Morada || undefined,
+    regiao: raw.Regiao || undefined,
+    zona: raw.Zona || undefined,
+    eixo: raw.Eixo || undefined,
+    latitude: typeof raw.Latitude === "number" ? raw.Latitude : undefined,
+    longitude: typeof raw.Longitude === "number" ? raw.Longitude : undefined,
+    origemLocalizacao: parseOrigem(raw.OrigemLocalizacao),
+    outraOperadora: (() => {
+      const v = String(raw.OutraOperadora ?? "").trim();
+      if (!v) return undefined;
+      if (/^n[aã]o$/i.test(v) || v.toLowerCase() === "nao") return false;
+      if (v.toLowerCase() === "sim") return true;
+      return true;
+    })(),
+    operadora: (() => {
+      const v = String(raw.OutraOperadora ?? raw.Operadora ?? "").trim();
+      if (!v || /^n[aã]o$/i.test(v) || v.toLowerCase() === "nao" || v.toLowerCase() === "sim") return undefined;
+      return v;
+    })(),
+    capitalPrimeiraCompra:
+      typeof raw.CapitalPrimeiraCompra === "number" ? raw.CapitalPrimeiraCompra : undefined,
+    produtosConcorrente: raw.ProdutosConcorrente || undefined,
+    motivoInteresseZap: raw.MotivoInteresseZap || undefined,
+    anexos: raw.NomesAnexos
+      ? raw.NomesAnexos.split(",").map((n) => n.trim()).filter(Boolean)
+      : undefined,
+    temAnexos: Boolean(raw["{HasAttachments}"]),
+    dataCaptacao: String(raw.DataCaptacao ?? raw.Created ?? ""),
+    dataActualizacao: String(raw.Modified ?? raw.Created ?? ""),
+    utilizadorCaptacao: raw.Author?.DisplayName ?? "",
+    emailCaptacao: raw.Author?.Email,
+    utilizadorActualizacao: raw.Editor?.DisplayName || undefined,
+    emailActualizacao: raw.Editor?.Email || undefined,
+  };
+}
 
+function filtroConsultorCaptados(utilizador: UtilizadorConsultor): string | undefined {
+  const valores = valoresConsultorField5(utilizador);
+  if (!valores.length) return undefined;
+  const partes = valores.map((v) => `Consultor eq '${escaparOData(v)}'`);
+  return partes.length === 1 ? partes[0] : `(${partes.join(" or ")})`;
+}
+
+/**
+ * Lista agentes captados (Agentes_Captados_A360).
+ * Consultor: só os seus; admin de rede: todos.
+ */
+export async function listarAgentesCaptados(
+  utilizador?: UtilizadorConsultor | null,
+  opcoes?: { top?: number },
+): Promise<Agente[]> {
+  if (!dentroDoPowerApps()) return [];
+  const top = opcoes?.top ?? 500;
+  let filter: string | undefined;
+  if (utilizador) {
+    const { eAdminRede } = await import("./adminRede");
+    if (!eAdminRede(utilizador)) {
+      await resolverFiltroConsultor(utilizador).catch(() => undefined);
+      filter = filtroConsultorCaptados(utilizador);
+      if (!filter) return [];
+    }
+  }
+  const resultado = await comTimeout(
+    Agentes_Captados_A360Service.getAll({
+      top,
+      orderBy: ["ID desc"],
+      filter,
+    }),
+    20000,
+  );
+  if (!resultado.success) {
+    throw resultado.error ?? new Error("Não foi possível carregar agentes captados.");
+  }
+  return resultado.data.map(mapearAgenteCaptado);
+}
+
+export async function obterAgenteCaptado(id: number): Promise<Agente | null> {
+  if (!dentroDoPowerApps() || !id) return null;
+  const resultado = await Agentes_Captados_A360Service.get(String(id));
+  if (!resultado.success || !resultado.data) return null;
+  return mapearAgenteCaptado(resultado.data);
+}
+
+export async function actualizarAgenteCaptado(
+  id: number,
+  dados: DadosNovoAgente & { dataCaptacao?: string; estado?: string },
+): Promise<Agente> {
+  const payload = camposEscritaCaptacao(dados);
+  const { DataCaptacao: _data, OrigemApp: _origem, ...campos } = payload;
+  const resultado = await Agentes_Captados_A360Service.update(String(id), campos as never);
+  if (!resultado.success || !resultado.data) {
+    throw resultado.error ?? new Error("Não foi possível actualizar o agente captado.");
+  }
+  return mapearAgenteCaptado(resultado.data);
+}
+
+/**
+ * Grava a captação na lista dedicada Agentes_Captados_A360.
+ * Não escreve em BD_Agentes_Palhativa.
+ */
+export async function criarAgente(dados: DadosNovoAgente): Promise<Agente> {
   let codigoAgente = dados.codigoAgente;
   for (let tentativa = 0; tentativa < 5; tentativa += 1) {
-    const ocupado = await buscarAgentePorCodigo(codigoAgente);
-    if (!ocupado) break;
+    const ocupadoCaptado = await Agentes_Captados_A360Service.getAll({
+      top: 1,
+      filter: `CodigoAgente eq ${codigoAgente}`,
+      select: ["ID", "CodigoAgente"],
+    });
+    const jaExisteCaptado = ocupadoCaptado.success && ocupadoCaptado.data.length > 0;
+    const ocupadoPalhativa = await buscarAgentePorCodigo(codigoAgente);
+    if (!jaExisteCaptado && !ocupadoPalhativa) break;
     codigoAgente += 1;
   }
 
   const agora = new Date().toISOString();
-  const esperado = camposEscritaAgente({
+  const payload = camposEscritaCaptacao({
     ...dados,
     codigoAgente,
     dataCaptacao: agora,
     estado: STATUS_AGENTE[1],
   });
-  const resultado = await BD_Agentes_PalhativaService.create(esperado);
+
+  const resultado = await Agentes_Captados_A360Service.create(payload as never);
   if (!resultado.success || !resultado.data) {
-    throw resultado.error ?? new Error("Não foi possível gravar o agente no SharePoint.");
+    throw resultado.error ?? new Error("Não foi possível gravar o agente captado no SharePoint.");
   }
 
-  const id = String(resultado.data.ID ?? "");
-  let gravado = resultado.data;
-  if (id) {
-    const relido = await BD_Agentes_PalhativaService.get(id);
-    if (relido.success && relido.data) gravado = relido.data;
-    const emFalta = camposEmFaltaNoItem(esperado, gravado as unknown as Record<string, unknown>);
-    if (Object.keys(emFalta).length) {
-      const correcao = await BD_Agentes_PalhativaService.update(id, emFalta);
-      if (correcao.success && correcao.data) gravado = correcao.data;
-    }
-  }
-
-  invalidarCacheAgentes();
-  return mapearAgente(gravado);
+  return mapearAgenteCaptado(resultado.data);
 }
 
 /** Cria o agente e anexa ficheiros ao item SharePoint (se fornecidos). */
 export async function criarAgenteComAnexos(
   dados: DadosNovoAgente,
   ficheiros?: File[],
-): Promise<{ agente: Agente; anexosGravados: number }> {
-  const nomes = ficheiros?.map((f) => f.name.replace(/[\\/:*?"<>|]/g, "_") || "documento") ?? [];
+): Promise<{ agente: Agente; anexosGravados: number; anexosPedidos: number }> {
+  const { prepararFicheirosAnexo } = await import("./anexosNomes");
+  const preparados = ficheiros?.length ? prepararFicheirosAnexo(ficheiros) : [];
+  const nomes = preparados.map((f) => f.name);
+  const anexosPedidos = preparados.length;
   const agente = await criarAgente({ ...dados, anexos: nomes.length ? nomes : dados.anexos });
-  if (!ficheiros?.length) return { agente, anexosGravados: 0 };
+  if (!preparados.length) return { agente, anexosGravados: 0, anexosPedidos: 0 };
   const { anexarFicheirosAoAgente } = await import("./anexosAgente");
-  const anexosGravados = await anexarFicheirosAoAgente(agente.id, ficheiros);
-  return { agente, anexosGravados };
+  const anexosGravados = await anexarFicheirosAoAgente(agente.id, preparados);
+  return { agente, anexosGravados, anexosPedidos };
 }
 
 export async function actualizarAgente(id: number, dados: Omit<DadosNovoAgente, "codigoAgente" | "consultor">): Promise<Agente> {

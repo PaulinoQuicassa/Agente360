@@ -210,6 +210,92 @@ export async function criarVisita(dados: DadosVisita): Promise<number> {
   return Number(resultado.data.ID) || 0;
 }
 
+export async function obterVisita(id: number): Promise<Visita | null> {
+  if (!id) return null;
+  const resultado = await ControlodevisitasAgentesService.get(String(id));
+  if (!resultado.success || !resultado.data) return null;
+  return mapearVisita(resultado.data as unknown as Record<string, unknown>);
+}
+
+export interface DadosActualizarVisita {
+  tipoAgente?: TipoAgenteVisita;
+  tipoVisita?: TipoVisita;
+  nomeParceiro?: string;
+  contactoAgente?: string;
+  pontosVenda?: string;
+  observacoes?: string;
+  latitude?: number;
+  longitude?: number;
+  dataVisita?: string;
+}
+
+/**
+ * Actualiza campos da visita e, opcionalmente, do checklist no mesmo item.
+ * A observação do formulário de visita substitui o campo Observação completo
+ * quando enviada (na edição o consultor vê o texto já unificado).
+ */
+export async function actualizarVisita(
+  id: number,
+  dados: DadosActualizarVisita,
+  checklist?: Partial<DadosChecklist>,
+): Promise<Visita> {
+  if (!id) throw new Error(MENSAGEM_ERRO_GRAVACAO);
+
+  const payload: Record<string, unknown> = {};
+  if (dados.tipoAgente) payload.Agente = dados.tipoAgente;
+  if (dados.tipoVisita) Object.assign(payload, escolhaMultipla("TiposdeVisitas", [dados.tipoVisita]));
+  if (dados.nomeParceiro !== undefined) payload.Nomedoparceiro = dados.nomeParceiro.trim() || undefined;
+  if (dados.contactoAgente !== undefined) {
+    payload.ContactodoAgente = numeroOuIndefinido(dados.contactoAgente);
+  }
+  if (dados.pontosVenda !== undefined) {
+    payload.N_x00ba_depontosdevenda = numeroOuIndefinido(dados.pontosVenda);
+  }
+  if (dados.observacoes !== undefined) {
+    payload.Observa_x00e7__x00e3_o = dados.observacoes.trim() || undefined;
+  }
+  if (dados.latitude != null) payload.Latitude = dados.latitude;
+  if (dados.longitude != null) payload.Longitude = dados.longitude;
+  if (dados.dataVisita) payload.Datadavisita = apenasData(dados.dataVisita);
+
+  if (checklist) {
+    if (checklist.flybanner) payload.Flybanner = checklist.flybanner;
+    if (checklist.merchandising) payload.Marchadising = checklist.merchandising;
+    if (checklist.placaPontoZap) payload.PlacapontoZap = checklist.placaPontoZap;
+    if (checklist.pendurantes) payload.PendurantesAbertoefechado = checklist.pendurantes;
+    if (checklist.boxeDemonstracao) payload.Boxedemostra_x00e7__x00e3_o = checklist.boxeDemonstracao;
+    if (checklist.pinturaParede) payload.PinturadeParede = checklist.pinturaParede;
+    if (checklist.stockDeBoxes) payload.StockdeBoxes = checklist.stockDeBoxes;
+    if (checklist.ussd !== undefined) payload.UsaMeiodecarregamentoUSSD = checklist.ussd;
+    if (checklist.antigoMobile !== undefined) payload.UsaoantigoZapAgentesMobile = checklist.antigoMobile;
+    if (checklist.novoMobile !== undefined) payload.UsaonovoZapAgentesMobile = checklist.novoMobile;
+    if (checklist.web !== undefined) payload.UsaZapAgentesWeb = checklist.web;
+    if (checklist.proximaVisita !== undefined) {
+      payload.DatadaPr_x00f3_ximaVisita = checklist.proximaVisita || undefined;
+    }
+    if (checklist.observacao !== undefined && dados.observacoes === undefined) {
+      payload.Observa_x00e7__x00e3_o = checklist.observacao.trim() || undefined;
+    }
+    if (checklist.zapadinhasPontos) {
+      Object.assign(payload, escolhaMultipla("Zapadinhas", [checklist.zapadinhasPontos]));
+    }
+    if (checklist.usaZapAgentesMobile) {
+      Object.assign(
+        payload,
+        escolhaMultipla("MeiosdigitaisusadopeloAgente", [checklist.usaZapAgentesMobile]),
+      );
+    }
+  }
+
+  const resultado = await ControlodevisitasAgentesService.update(String(id), payload as never);
+  if (!resultado.success) {
+    throw resultado.error ?? new Error(MENSAGEM_ERRO_GRAVACAO);
+  }
+  const actualizada = await obterVisita(id);
+  if (!actualizada) throw new Error(MENSAGEM_ERRO_GRAVACAO);
+  return actualizada;
+}
+
 /**
  * Completa o item criado pelo ecrã Visitar. A lista só tem um campo de
  * observação, por isso a nota do checklist é acrescentada à da visita em vez

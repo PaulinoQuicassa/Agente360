@@ -1,10 +1,18 @@
 import { useEffect, useMemo, useState, type FormEvent, type KeyboardEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { AnexosCaptacao } from "./AnexosCaptacao";
-import { abrirEmailSuporteCaptacao } from "./captacaoConfig";
+import {
+  guardarRascunhoCaptacao,
+  lerRascunhoCaptacao,
+  limparRascunhoCaptacao,
+} from "./captacaoRascunho";
 import { resolverProvinciaCatalogo } from "./dados/provinciasAngola";
 import { useUtilizadorAtual } from "./auth";
 import { obterGeolocalizacaoVisita } from "./geolocalizacao";
+import {
+  OPERADORAS_MERCADO,
+  valorOutraOperadoraParaGravar,
+} from "./mercadoOperadoras";
 import {
   TIPOS_AGENTE,
   buscarGeoProvinciaBd,
@@ -65,6 +73,9 @@ export interface DadosCaptarCompleto {
   tipoAgente: TipoAgente;
   outraOperadora: "" | "sim" | "nao";
   operadora: string;
+  operadoraOutra: string;
+  produtosConcorrente: string;
+  motivoInteresseZap: string;
   capitalPrimeiraCompra: string;
   latitude?: number;
   longitude?: number;
@@ -85,6 +96,9 @@ const FORM_INICIAL: DadosCaptarCompleto = {
   tipoAgente: TIPOS_AGENTE[0],
   outraOperadora: "",
   operadora: "",
+  operadoraOutra: "",
+  produtosConcorrente: "",
+  motivoInteresseZap: "",
   capitalPrimeiraCompra: "",
 };
 
@@ -103,8 +117,15 @@ export function CaptarWizard() {
   const navigate = useNavigate();
   const utilizador = useUtilizadorAtual();
   const { agentes, carregando } = useAgentesReais(utilizador);
-  const [etapa, setEtapa] = useState(0);
-  const [form, setForm] = useState<DadosCaptarCompleto>(FORM_INICIAL);
+  const rascunhoInicial = useMemo(() => lerRascunhoCaptacao<DadosCaptarCompleto>(), []);
+  const [etapa, setEtapa] = useState(() => {
+    const e = rascunhoInicial?.etapa ?? 0;
+    return e >= 0 && e < ETAPAS.length ? e : 0;
+  });
+  const [form, setForm] = useState<DadosCaptarCompleto>(() => ({
+    ...FORM_INICIAL,
+    ...(rascunhoInicial?.form ?? {}),
+  }));
   const [erros, setErros] = useState<Partial<Record<keyof DadosCaptarCompleto | "geral", string>>>({});
   const [aGravar, setAGravar] = useState(false);
   const [erroGravacao, setErroGravacao] = useState("");
@@ -113,6 +134,11 @@ export function CaptarWizard() {
   const [geoCarregando, setGeoCarregando] = useState(false);
   const [gpsAObter, setGpsAObter] = useState(false);
   const [erroGps, setErroGps] = useState("");
+  const [avisoRascunho] = useState(() => Boolean(rascunhoInicial?.form?.nome?.trim()));
+
+  useEffect(() => {
+    guardarRascunhoCaptacao(form, etapa);
+  }, [form, etapa]);
 
   const provincias = useMemo(() => {
     const conjunto = new Set<string>();
@@ -188,7 +214,12 @@ export function CaptarWizard() {
     }
     if (indice === 4) {
       if (!form.outraOperadora) novos.outraOperadora = "Indique se trabalha com outra operadora.";
-      if (form.outraOperadora === "sim" && !form.operadora.trim()) novos.operadora = "Indique qual operadora.";
+      if (form.outraOperadora === "sim") {
+        if (!form.operadora.trim()) novos.operadora = "Seleccione a operadora.";
+        if (form.operadora === "Outra" && !form.operadoraOutra.trim()) {
+          novos.operadoraOutra = "Indique o nome da operadora.";
+        }
+      }
       if (form.capitalPrimeiraCompra.trim()) {
         const n = Number(form.capitalPrimeiraCompra.replace(/\s/g, "").replace(",", "."));
         if (!Number.isFinite(n) || n < 0) novos.capitalPrimeiraCompra = "Valor inválido.";
@@ -242,6 +273,12 @@ export function CaptarWizard() {
       }
     }
 
+    const consultor = utilizador?.nome?.trim() || utilizador?.email?.trim();
+    if (!consultor) {
+      setErroGravacao("Consultor não identificado. Volte ao Início e tente novamente antes de captar.");
+      return;
+    }
+
     setAGravar(true);
     setErroGravacao("");
     const capital =
@@ -254,7 +291,7 @@ export function CaptarWizard() {
       const codigoAgente = await obterProximoCodigoAgente().catch(() =>
         agentes.reduce((max, a) => Math.max(max, a.codigoAgente), 0) + 1,
       );
-      const { agente: criado, anexosGravados } = await criarAgenteComAnexos(
+      const { agente: criado, anexosGravados, anexosPedidos } = await criarAgenteComAnexos(
         {
           codigoAgente,
           nome: form.nome,
@@ -272,31 +309,31 @@ export function CaptarWizard() {
           longitude: form.longitude,
           origemLocalizacao: form.origemLocalizacao,
           outraOperadora: form.outraOperadora === "sim" ? true : form.outraOperadora === "nao" ? false : undefined,
-          operadora: form.outraOperadora === "sim" ? form.operadora.trim() : undefined,
+          operadora: valorOutraOperadoraParaGravar(
+            form.outraOperadora === "sim" ? true : form.outraOperadora === "nao" ? false : undefined,
+            form.operadora,
+            form.operadoraOutra,
+          ),
+          produtosConcorrente:
+            form.outraOperadora === "sim" ? form.produtosConcorrente.trim() || undefined : undefined,
+          motivoInteresseZap: form.motivoInteresseZap.trim() || undefined,
           capitalPrimeiraCompra: capital != null && Number.isFinite(capital) ? capital : undefined,
           anexos: anexos.map((f) => f.name),
-          consultor: utilizador?.nome?.trim() || utilizador?.email?.trim(),
+          consultor,
         },
         anexos,
       );
-      abrirEmailSuporteCaptacao({
-        codigoAgente: criado.codigoAgente,
-        nome: criado.nome,
-        provincia: criado.provincia,
-        municipio: criado.municipio,
-        tipoAgente: criado.tipoAgente,
-        email: form.email || undefined,
-        consultor: utilizador?.nome?.trim() || utilizador?.email?.trim(),
-        idSharePoint: criado.id,
-        quantidadeAnexos: anexosGravados,
-      });
+      limparRascunhoCaptacao();
       navigate("/confirm", {
         state: {
           ...form,
           codigoAgente: criado.codigoAgente,
+          idSharePoint: criado.id,
           estado: criado.estado,
           anexosGravados,
-          emailEnviado: true,
+          anexosPedidos,
+          /** Notificação real: Power Automate (ver docs/auditoria/FLUXO_EMAIL_SUPORTE_CAPTACAO.md). */
+          notificacaoAutomatica: true,
         },
       });
     } catch (err) {
@@ -314,6 +351,16 @@ export function CaptarWizard() {
 
   return (
     <form onSubmit={submeter} onKeyDown={bloquearEnterAvanco} noValidate>
+      {avisoRascunho && (
+        <div className="hint" style={{ marginBottom: 12 }}>
+          Rascunho recuperado desta sessão. Se tinha documentos anexados, volte a seleccioná-los na etapa Anexos.
+        </div>
+      )}
+      {!utilizador && (
+        <div className="hint" style={{ color: "var(--cor-erro)", marginBottom: 12 }}>
+          A identificar o consultor… A captação só grava depois da identificação.
+        </div>
+      )}
       <nav className="wizard-steps" aria-label="Etapas de captação">
         {ETAPAS.map((item, i) => (
           <button
@@ -480,12 +527,56 @@ export function CaptarWizard() {
             {erros.outraOperadora && <div className="hint" style={{ color: "var(--cor-erro)" }}>{erros.outraOperadora}</div>}
           </div>
           {form.outraOperadora === "sim" && (
-            <div className="field">
-              <label>Qual operadora? <span className="req">*</span></label>
-              <input type="text" value={form.operadora} onChange={(e) => actualizar("operadora", e.target.value)} />
-              {erros.operadora && <div className="hint" style={{ color: "var(--cor-erro)" }}>{erros.operadora}</div>}
-            </div>
+            <>
+              <div className="field">
+                <label>Qual operadora? <span className="req">*</span></label>
+                <select
+                  value={form.operadora}
+                  onChange={(e) => actualizar("operadora", e.target.value)}
+                >
+                  <option value="">Seleccione…</option>
+                  {OPERADORAS_MERCADO.map((op) => (
+                    <option key={op} value={op}>{op}</option>
+                  ))}
+                  <option value="Outra">Outra (texto livre)</option>
+                </select>
+                <div className="hint">No SharePoint a coluna OutraOperadora é dropdown com estas opções e texto livre.</div>
+                {erros.operadora && <div className="hint" style={{ color: "var(--cor-erro)" }}>{erros.operadora}</div>}
+              </div>
+              {form.operadora === "Outra" && (
+                <div className="field">
+                  <label>Nome da operadora <span className="req">*</span></label>
+                  <input
+                    type="text"
+                    value={form.operadoraOutra}
+                    onChange={(e) => actualizar("operadoraOutra", e.target.value)}
+                    placeholder="Escreva o nome (texto livre)"
+                  />
+                  {erros.operadoraOutra && (
+                    <div className="hint" style={{ color: "var(--cor-erro)" }}>{erros.operadoraOutra}</div>
+                  )}
+                </div>
+              )}
+              <div className="field">
+                <label>Produtos / oferta na outra operadora</label>
+                <input
+                  type="text"
+                  value={form.produtosConcorrente}
+                  onChange={(e) => actualizar("produtosConcorrente", e.target.value)}
+                  placeholder="Ex.: TV, fibra, recargas…"
+                />
+              </div>
+            </>
           )}
+          <div className="field">
+            <label>Porque considera a ZAP?</label>
+            <input
+              type="text"
+              value={form.motivoInteresseZap}
+              onChange={(e) => actualizar("motivoInteresseZap", e.target.value)}
+              placeholder="Opcional — motivo de interesse"
+            />
+          </div>
           <div className="field">
             <label>Primeiro investimento (1ª compra)</label>
             <input
@@ -522,8 +613,17 @@ export function CaptarWizard() {
               <p>GPS: {form.latitude.toFixed(5)}, {form.longitude.toFixed(5)}</p>
             )}
             <p>
-              Outra operadora: {form.outraOperadora === "sim" ? form.operadora || "Sim" : form.outraOperadora === "nao" ? "Não" : "—"}
+              Outra operadora:{" "}
+              {valorOutraOperadoraParaGravar(
+                form.outraOperadora === "sim" ? true : form.outraOperadora === "nao" ? false : undefined,
+                form.operadora,
+                form.operadoraOutra,
+              ) ?? "—"}
             </p>
+            {form.outraOperadora === "sim" && form.produtosConcorrente.trim() && (
+              <p>Produtos concorrente: {form.produtosConcorrente.trim()}</p>
+            )}
+            {form.motivoInteresseZap.trim() && <p>Motivo ZAP: {form.motivoInteresseZap.trim()}</p>}
             {capitalPreview != null && Number.isFinite(capitalPreview) && (
               <p>1ª compra: {formatarMoeda(capitalPreview)}</p>
             )}
@@ -546,7 +646,7 @@ export function CaptarWizard() {
           </button>
         )}
         {etapa === ETAPAS.length - 1 && (
-          <button type="submit" className="btn-primary" disabled={aGravar || carregando}>
+          <button type="submit" className="btn-primary" disabled={aGravar || carregando || !utilizador}>
             {aGravar ? "A gravar no SharePoint…" : "Captar agente"}
           </button>
         )}

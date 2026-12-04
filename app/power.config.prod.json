@@ -1,0 +1,39 @@
+{
+  "version": "1.0",
+  "appId": "78919d2d-b174-4fa0-9ef3-d5253419a447",
+  "appDisplayName": "Agente 360",
+  "region": "prod",
+  "environmentId": "5da9807d-8220-e193-bfc0-9ba3bc73bd46",
+  "description": "Gestão e acompanhamento da rede de agentes",
+  "buildPath": "./dist",
+  "buildEntryPoint": "index.html",
+  "localAppUrl": "http://localhost:5173",
+  "logoPath": "Default",
+  "connectionReferences": {
+    "d073ba7a-fb7d-4c33-997e-0c01c4c76b80": {
+      "id": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline",
+      "displayName": "SharePoint",
+      "dataSources": [
+        "bd_agentes_palhativa",
+        "controlodevisitasagentes",
+        "agentes_captados_a360"
+      ],
+      "dataSets": {
+        "https://zapcoao.sharepoint.com/sites/AgentesAO": {
+          "dataSources": {
+            "bd_agentes_palhativa": {
+              "tableName": "BD_Agentes_Palhativa"
+            },
+            "controlodevisitasagentes": {
+              "tableName": "Controlo de visitas Agentes"
+            },
+            "agentes_captados_a360": {
+              "tableName": "Agentes_Captados_A360"
+            }
+          }
+        }
+      }
+    }
+  },
+  "databaseReferences": {}
+}

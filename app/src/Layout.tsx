@@ -10,10 +10,13 @@ const headers: Record<string, { title: string; sub: string }> = {
   "/": { title: "Rede de Agentes", sub: "Rede de Agentes · Visão geral" },
   "/captar": { title: "Captar Agente", sub: "Novo registo na rede" },
   "/confirm": { title: "Confirmação", sub: "Captação concluída" },
+  "/captados": { title: "Captados", sub: "Agentes captados nesta app" },
+  "/captados/editar": { title: "Editar captação", sub: "Actualizar dados do agente captado" },
   "/agentes": { title: "Agentes", sub: "A sua carteira" },
   "/perfil": { title: "Visão 360º", sub: "Perfil completo do agente" },
   "/visitar": { title: "Visitar", sub: "Registar visita ao agente" },
   "/checklist": { title: "Checklist de Visita", sub: "Materiais e serviços" },
+  "/visita/editar": { title: "Editar visita", sub: "Actualizar visita e checklist" },
   "/visita-concluida": { title: "Confirmação", sub: "Visita concluída" },
   "/rappel": { title: "Simulador de Rappel", sub: "Cálculo de comissão" },
   "/mais": { title: "Mais", sub: "Comunicações e opções da app" },
@@ -36,8 +39,15 @@ function subtituloInicio(faseAuth: "loading" | "ready" | "error", utilizador: { 
 function linkActive(path: string, pathname: string) {
   if (path === "/") return pathname === "/";
   if (path === "/agentes") return pathname === "/agentes" || pathname === "/perfil";
-  if (path === "/visitar") return pathname === "/visitar" || pathname === "/checklist" || pathname === "/visita-concluida";
-  if (path === "/mais") return pathname === "/mais" || pathname === "/rappel";
+  if (path === "/visitar") {
+    return (
+      pathname === "/visitar" ||
+      pathname === "/checklist" ||
+      pathname === "/visita/editar" ||
+      pathname === "/visita-concluida"
+    );
+  }
+  if (path === "/mais") return pathname === "/mais" || pathname === "/rappel" || pathname.startsWith("/captados");
   if (path === "/captar") return pathname === "/captar" || pathname === "/confirm";
   return pathname === path;
 }

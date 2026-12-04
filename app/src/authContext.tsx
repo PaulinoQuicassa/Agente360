@@ -1,6 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { getContext, type IContext } from "@microsoft/power-apps/app";
+import { emailPermitidoComoAdmin } from "./adminRede";
 import { registarErro, registarEtapa } from "./diagnostico";
+import { nomeAPartirDoEmail } from "./identidade";
 import { dentroDoPowerApps, marcarHostPowerApps } from "./powerHost";
 
 export interface UtilizadorSessao {
@@ -16,6 +18,8 @@ interface AuthContextValue {
   fase: FaseAuth;
   utilizador: UtilizadorSessao | null;
   tentarIdentificar: () => void;
+  /** Último recurso se getContext falhar: só e-mails admin allowlist. */
+  entrarComoAdmin: (email: string) => boolean;
 }
 
 const CACHE_SESSAO = "agente360-sessao-v1";
@@ -24,6 +28,7 @@ const AuthContext = createContext<AuthContextValue>({
   fase: "loading",
   utilizador: null,
   tentarIdentificar: () => undefined,
+  entrarComoAdmin: () => false,
 });
 
 function sleep(ms: number): Promise<void> {
@@ -31,11 +36,16 @@ function sleep(ms: number): Promise<void> {
 }
 
 function sessaoDeContexto(ctx: IContext): UtilizadorSessao | null {
-  const nome = ctx.user.fullName?.trim() || ctx.user.userPrincipalName?.trim();
-  if (!nome) return null;
+  const email = ctx.user.userPrincipalName?.trim() ?? "";
+  const nome =
+    ctx.user.fullName?.trim() ||
+    (email ? nomeAPartirDoEmail(email) : "") ||
+    ctx.user.objectId?.trim() ||
+    "";
+  if (!nome && !email) return null;
   return {
-    nome,
-    email: ctx.user.userPrincipalName?.trim() ?? "",
+    nome: nome || email,
+    email,
     objectId: ctx.user.objectId,
     tenantId: ctx.user.tenantId,
   };
@@ -77,8 +87,8 @@ export function iniciarLigacaoHost(): void {
 
 async function identificarUtilizadorHost(): Promise<UtilizadorSessao | null> {
   const noHost = dentroDoPowerApps();
-  const atrasosMs = noHost ? [0, 500, 1500] : [0];
-  const esperaMs = noHost ? 15000 : 6000;
+  const atrasosMs = noHost ? [0, 400, 1000, 2500, 5000] : [0, 800];
+  const esperaMs = noHost ? 20000 : 8000;
   for (const [i, atraso] of atrasosMs.entries()) {
     if (atraso > 0) await sleep(atraso);
     registarEtapa(`A identificar o consultor no Power Apps (tentativa ${i + 1})`);
@@ -87,13 +97,17 @@ async function identificarUtilizadorHost(): Promise<UtilizadorSessao | null> {
         getContext(),
         sleep(esperaMs).then(() => null as IContext | null),
       ]);
-      if (!ctx) continue;
+      if (!ctx) {
+        registarErro("Identificação do consultor", `timeout getContext tentativa ${i + 1}`);
+        continue;
+      }
       marcarHostPowerApps();
       const sessao = sessaoDeContexto(ctx);
       if (sessao) {
         gravarCacheSessao(sessao);
         return sessao;
       }
+      registarErro("Identificação do consultor", "getContext sem nome/e-mail de utilizador");
     } catch (erro) {
       registarErro("Identificação do consultor", erro);
     }
@@ -123,6 +137,19 @@ export function UtilizadorProvider({ children }: { children: ReactNode }) {
     setVersao((v) => v + 1);
   }, []);
 
+  const entrarComoAdmin = useCallback((email: string) => {
+    if (!emailPermitidoComoAdmin(email)) return false;
+    const normalizado = email.trim().toLowerCase();
+    const sessao: UtilizadorSessao = {
+      nome: nomeAPartirDoEmail(normalizado),
+      email: normalizado,
+    };
+    gravarCacheSessao(sessao);
+    setUtilizador(sessao);
+    setFase("ready");
+    return true;
+  }, []);
+
   useEffect(() => {
     let cancelado = false;
     const tinhaSessaoLocal = Boolean(lerCacheSessao());
@@ -149,8 +176,8 @@ export function UtilizadorProvider({ children }: { children: ReactNode }) {
   }, [versao]);
 
   const valor = useMemo(
-    () => ({ fase, utilizador, tentarIdentificar }),
-    [fase, utilizador, tentarIdentificar],
+    () => ({ fase, utilizador, tentarIdentificar, entrarComoAdmin }),
+    [fase, utilizador, tentarIdentificar, entrarComoAdmin],
   );
 
   return <AuthContext.Provider value={valor}>{children}</AuthContext.Provider>;

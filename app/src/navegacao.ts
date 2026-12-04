@@ -8,8 +8,14 @@ export function destinoVoltar(pathname: string, search: string): string | null {
       return "/agentes";
     case "/confirm":
       return "/agentes";
+    case "/captados":
+      return "/mais";
+    case "/captados/editar":
+      return "/captados";
     case "/checklist":
       return agente ? `/visitar?agente=${agente}` : "/visitar";
+    case "/visita/editar":
+      return agente ? `/perfil?agente=${agente}` : "/agentes";
     case "/visita-concluida":
       return agente ? `/perfil?agente=${agente}` : "/agentes";
     case "/rappel":

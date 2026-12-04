@@ -37,11 +37,15 @@ import {
 } from "./sharepoint";
 import {
   MENSAGEM_ERRO_GRAVACAO,
+  actualizarVisita,
+  contactoVisitaComoTexto,
   criarVisita,
   guardarChecklist,
+  obterVisita,
   useVisitasDoAgente,
   type Visita,
 } from "./visitas";
+import { abrirEmailSuporteCaptacao } from "./captacaoConfig";
 import { obterGeolocalizacaoVisita } from "./geolocalizacao";
 
 export function Captar() {
@@ -50,8 +54,12 @@ export function Captar() {
 
 interface EstadoConfirm extends DadosCaptarCompleto {
   codigoAgente: number;
+  idSharePoint?: number;
   estado: EstadoAgente;
   anexosGravados?: number;
+  anexosPedidos?: number;
+  /** Power Automate envia o e-mail ao suporte (dados + anexos). */
+  notificacaoAutomatica?: boolean;
   emailEnviado?: boolean;
 }
 
@@ -70,11 +78,24 @@ export function Confirm() {
     );
   }
 
+  const anexosPedidos = dados.anexosPedidos ?? 0;
+  const anexosGravados = dados.anexosGravados ?? 0;
+  const anexosIncompletos = anexosPedidos > anexosGravados;
+
   return (
     <div className="confirm-wrap">
       <div className="check-circle"><Icon name="check" /></div>
       <h2>Agente captado com sucesso</h2>
-      <p>O agente foi registado na BD_Agentes_Palhativa. Foi aberto o e-mail para o suporte comercial concluir a criação na rede.</p>
+      <p>
+        O agente foi registado na lista <b>Agentes_Captados_A360</b>. O suporte comercial recebe por e-mail automático
+        (Power Automate) os dados e os documentos anexados para criar o agente no SAP / rede.
+      </p>
+      {anexosIncompletos && (
+        <div className="aviso-erro" style={{ marginBottom: 12, textAlign: "left" }}>
+          Atenção: pediu {anexosPedidos} anexo(s) e só {anexosGravados} ficou(aram) no SharePoint.
+          Pode voltar a anexar no item da lista ou captar de novo os documentos em falta.
+        </div>
+      )}
       <div className="card confirm-card">
         <div className="info-row"><span className="k">Código do agente</span><span className="v">{dados.codigoAgente}</span></div>
         <div className="info-row"><span className="k">Nome</span><span className="v">{dados.nome}</span></div>
@@ -89,19 +110,62 @@ export function Confirm() {
         )}
         <div className="info-row">
           <span className="k">Outra operadora</span>
-          <span className="v">{dados.outraOperadora === "sim" ? dados.operadora || "Sim" : dados.outraOperadora === "nao" ? "Não" : "—"}</span>
+          <span className="v">
+            {dados.outraOperadora === "nao"
+              ? "Não"
+              : dados.outraOperadora === "sim"
+                ? (dados.operadora === "Outra" ? dados.operadoraOutra : dados.operadora) || "Sim"
+                : "—"}
+          </span>
         </div>
+        {dados.produtosConcorrente && (
+          <div className="info-row"><span className="k">Produtos concorrente</span><span className="v">{dados.produtosConcorrente}</span></div>
+        )}
+        {dados.motivoInteresseZap && (
+          <div className="info-row"><span className="k">Motivo ZAP</span><span className="v">{dados.motivoInteresseZap}</span></div>
+        )}
         {dados.capitalPrimeiraCompra && (
           <div className="info-row"><span className="k">1ª compra</span><span className="v">{dados.capitalPrimeiraCompra} AOA</span></div>
         )}
-        {dados.anexosGravados != null && dados.anexosGravados > 0 && (
-          <div className="info-row"><span className="k">Anexos</span><span className="v">{dados.anexosGravados} ficheiro(s) na lista</span></div>
+        {anexosPedidos > 0 && (
+          <div className="info-row">
+            <span className="k">Anexos</span>
+            <span className="v">{anexosGravados} de {anexosPedidos} na lista</span>
+          </div>
         )}
-        {dados.emailEnviado && (
-          <div className="info-row"><span className="k">Suporte comercial</span><span className="v">E-mail de notificação preparado</span></div>
-        )}
+        <div className="info-row">
+          <span className="k">Suporte comercial</span>
+          <span className="v">
+            {dados.notificacaoAutomatica !== false
+              ? "E-mail automático com dados e anexos (Power Automate)"
+              : dados.emailEnviado
+                ? "E-mail manual aberto"
+                : "Contactar suporte com o código"}
+          </span>
+        </div>
       </div>
-      <button className="btn-primary" onClick={() => navigate("/agentes")}>Ver lista de Agentes</button>
+      {dados.idSharePoint != null && (
+        <button
+          type="button"
+          className="btn-secondary"
+          onClick={() => {
+            abrirEmailSuporteCaptacao({
+              codigoAgente: dados.codigoAgente,
+              nome: dados.nome,
+              provincia: dados.provincia,
+              municipio: dados.municipio,
+              tipoAgente: dados.tipoAgente,
+              email: dados.email || undefined,
+              idSharePoint: dados.idSharePoint!,
+              quantidadeAnexos: anexosGravados,
+            });
+          }}
+        >
+          Reabrir e-mail manual (emergência)
+        </button>
+      )}
+      <button className="btn-primary" onClick={() => navigate(`/captados`)}>Ver agentes captados</button>
+      <button className="btn-secondary" onClick={() => navigate(`/captados/editar?id=${dados.idSharePoint ?? ""}`)}>Editar esta captação</button>
       <button className="btn-secondary" onClick={() => navigate("/captar")}>Captar outro agente</button>
     </div>
   );
@@ -144,6 +208,14 @@ export function VisitaConcluida() {
         {dados.proximaVisita && <div className="info-row"><span className="k">Próxima visita</span><span className="v">{formatarData(dados.proximaVisita)}</span></div>}
       </div>
       <button className="btn-primary" onClick={() => navigate(`/perfil?agente=${dados.codigoAgente}`)}>Ver Visão 360º do agente</button>
+      <button
+        className="btn-secondary"
+        onClick={() =>
+          navigate(`/visita/editar?id=${dados.idVisita}&agente=${dados.codigoAgente}`)
+        }
+      >
+        Editar esta visita
+      </button>
       <button className="btn-secondary" onClick={() => navigate("/visitar")}>Registar outra visita</button>
     </div>
   );
@@ -274,7 +346,8 @@ export function Perfil() {
   );
 }
 
-function CartaoVisita({ visita }: { visita: Visita }) {
+function CartaoVisita({ visita, codigoAgente }: { visita: Visita; codigoAgente: number }) {
+  const navigate = useNavigate();
   return (
     <div className="card">
       <div className="info-row">
@@ -289,6 +362,35 @@ function CartaoVisita({ visita }: { visita: Visita }) {
       {visita.proximaVisita && <div className="info-row"><span className="k">Próxima visita</span><span className="v">{formatarData(visita.proximaVisita)}</span></div>}
       {visita.observacao && <div className="info-row"><span className="k">Observação</span><span className="v">{visita.observacao}</span></div>}
       {!visita.temChecklist && <span className="badge badge-cinza" style={{ marginTop: 8 }}>Checklist por preencher</span>}
+      <div style={{ display: "flex", gap: 8, marginTop: 10, flexWrap: "wrap" }}>
+        <button
+          type="button"
+          className="btn-secondary"
+          style={{ flex: 1, minWidth: 120 }}
+          onClick={() => navigate(`/visita/editar?id=${visita.id}&agente=${codigoAgente}`)}
+        >
+          Editar visita
+        </button>
+        {!visita.temChecklist && (
+          <button
+            type="button"
+            className="btn-primary"
+            style={{ flex: 1, minWidth: 120 }}
+            onClick={() =>
+              navigate(`/checklist?agente=${codigoAgente}&visita=${visita.id}`, {
+                state: {
+                  nomeAgente: visita.nomeParceiro,
+                  tipoVisita: visita.tiposVisita[0] ?? "",
+                  contactoAgente: contactoVisitaComoTexto(visita.contactoAgente),
+                  codigoAgente,
+                },
+              })
+            }
+          >
+            Completar checklist
+          </button>
+        )}
+      </div>
     </div>
   );
 }
@@ -299,7 +401,7 @@ function VisitasDoAgente({ codigoAgente }: { codigoAgente: number }) {
   if (carregando) return <Carregando mensagem="A carregar visitas…" />;
   if (erro) return <ErroCarregamento tentarNovamente={tentarNovamente} />;
   if (visitas.length === 0) return <div className="card empty-state">Ainda sem visitas registadas para este agente.</div>;
-  return <>{visitas.map((v) => <CartaoVisita key={v.id} visita={v} />)}</>;
+  return <>{visitas.map((v) => <CartaoVisita key={v.id} visita={v} codigoAgente={codigoAgente} />)}</>;
 }
 
 function ChecklistDoAgente({ codigoAgente }: { codigoAgente: number }) {
@@ -334,6 +436,239 @@ function ChecklistDoAgente({ codigoAgente }: { codigoAgente: number }) {
         {linhas.map(([k, v]) => <div className="info-row" key={k}><span className="k">{k}</span><span className="v">{v || "—"}</span></div>)}
       </div>
     </>
+  );
+}
+
+const hoje = new Date().toISOString().slice(0, 10);
+const SERVICOS = [
+  { key: "ussd", label: "Usa Meio de carregamento USSD", inicial: true },
+  { key: "antigoMobile", label: "Usa o antigo Zap Agentes Mobile", inicial: false },
+  { key: "novoMobile", label: "Usa o novo Zap Agentes Mobile", inicial: true },
+  { key: "web", label: "Usa Zap Agentes Web", inicial: false },
+];
+
+function escolhaOuPadrao<T extends string>(opcoes: readonly T[], valor: string | undefined, padrao: T): T {
+  return (opcoes as readonly string[]).includes(valor ?? "") ? (valor as T) : padrao;
+}
+
+export function EditarVisita() {
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const idVisita = Number(searchParams.get("id")) || 0;
+  const codigoAgente = Number(searchParams.get("agente")) || 0;
+
+  const [carregando, setCarregando] = useState(true);
+  const [erro, setErro] = useState("");
+  const [aGravar, setAGravar] = useState(false);
+
+  const [tipoVisita, setTipoVisita] = useState<TipoVisita>(TIPOS_VISITA[0]);
+  const [tipoAgenteVisita, setTipoAgenteVisita] = useState<TipoAgenteVisita>(TIPOS_AGENTE_VISITA[0]);
+  const [nomeParceiro, setNomeParceiro] = useState("");
+  const [contactoAgente, setContactoAgente] = useState("");
+  const [pontosVenda, setPontosVenda] = useState("");
+  const [observacoes, setObservacoes] = useState("");
+  const [dataVisita, setDataVisita] = useState("");
+
+  const [flybanner, setFlybanner] = useState<(typeof OPCOES_FLYBANNER)[number]>("Sim");
+  const [merchandising, setMerchandising] = useState<(typeof OPCOES_MERCHANDISING)[number]>("Tem");
+  const [placaPontoZap, setPlacaPontoZap] = useState<(typeof OPCOES_PLACA_PONTO_ZAP)[number]>("Tem");
+  const [pendurantes, setPendurantes] = useState<(typeof OPCOES_TEM_NAO_TEM)[number]>("Tem");
+  const [boxeDemonstracao, setBoxeDemonstracao] = useState<(typeof OPCOES_TEM_NAO_TEM)[number]>("Não tem");
+  const [pinturaParede, setPinturaParede] = useState<(typeof OPCOES_TEM_NAO_TEM)[number]>("Não tem");
+  const [stockDeBoxes, setStockDeBoxes] = useState<(typeof OPCOES_STOCK_BOXES)[number]>("N/A");
+  const [zapadinhasPontos, setZapadinhasPontos] = useState<(typeof OPCOES_ZAPADINHAS_PONTOS)[number]>("Pontos");
+  const [usaZapAgentesMobile, setUsaZapAgentesMobile] = useState<(typeof OPCOES_USA_MOBILE)[number]>("Sim");
+  const [servicos, setServicos] = useState<Record<string, boolean>>(
+    Object.fromEntries(SERVICOS.map((s) => [s.key, s.inicial])),
+  );
+  const [proximaVisita, setProximaVisita] = useState("");
+  const [temChecklist, setTemChecklist] = useState(false);
+
+  useEffect(() => {
+    if (!idVisita) {
+      setCarregando(false);
+      setErro("Visita não indicada.");
+      return;
+    }
+    let cancelado = false;
+    setCarregando(true);
+    obterVisita(idVisita)
+      .then((v) => {
+        if (cancelado) return;
+        if (!v) {
+          setErro("Visita não encontrada.");
+          return;
+        }
+        setTipoVisita(escolhaOuPadrao(TIPOS_VISITA, v.tiposVisita[0], TIPOS_VISITA[0]));
+        setTipoAgenteVisita(escolhaOuPadrao(TIPOS_AGENTE_VISITA, v.tipoAgente, TIPOS_AGENTE_VISITA[0]));
+        setNomeParceiro(v.nomeParceiro);
+        setContactoAgente(contactoVisitaComoTexto(v.contactoAgente));
+        setPontosVenda(v.pontosVenda != null ? String(v.pontosVenda) : "");
+        setObservacoes(v.observacao);
+        setDataVisita(v.dataVisita ? v.dataVisita.slice(0, 10) : "");
+        setTemChecklist(v.temChecklist);
+        setFlybanner(escolhaOuPadrao(OPCOES_FLYBANNER, v.flybanner, "Sim"));
+        setMerchandising(escolhaOuPadrao(OPCOES_MERCHANDISING, v.merchandising, "Tem"));
+        setPlacaPontoZap(escolhaOuPadrao(OPCOES_PLACA_PONTO_ZAP, v.placaPontoZap, "Tem"));
+        setPendurantes(escolhaOuPadrao(OPCOES_TEM_NAO_TEM, v.pendurantes, "Tem"));
+        setBoxeDemonstracao(escolhaOuPadrao(OPCOES_TEM_NAO_TEM, v.boxeDemonstracao, "Não tem"));
+        setPinturaParede(escolhaOuPadrao(OPCOES_TEM_NAO_TEM, v.pinturaParede, "Não tem"));
+        setStockDeBoxes(escolhaOuPadrao(OPCOES_STOCK_BOXES, v.stockDeBoxes, "N/A"));
+        setZapadinhasPontos(escolhaOuPadrao(OPCOES_ZAPADINHAS_PONTOS, v.zapadinhas[0], "Pontos"));
+        setUsaZapAgentesMobile(escolhaOuPadrao(OPCOES_USA_MOBILE, v.usaZapAgentesMobile[0], "Sim"));
+        setServicos({
+          ussd: v.ussd,
+          antigoMobile: v.antigoMobile,
+          novoMobile: v.novoMobile,
+          web: v.web,
+        });
+        setProximaVisita(v.proximaVisita ? v.proximaVisita.slice(0, 10) : "");
+      })
+      .catch(() => {
+        if (!cancelado) setErro("Não foi possível carregar a visita.");
+      })
+      .finally(() => {
+        if (!cancelado) setCarregando(false);
+      });
+    return () => {
+      cancelado = true;
+    };
+  }, [idVisita]);
+
+  async function submeter(e: FormEvent) {
+    e.preventDefault();
+    if (!idVisita || aGravar) return;
+    setAGravar(true);
+    setErro("");
+    try {
+      await actualizarVisita(
+        idVisita,
+        {
+          tipoAgente: tipoAgenteVisita,
+          tipoVisita,
+          nomeParceiro,
+          contactoAgente,
+          pontosVenda,
+          observacoes,
+          dataVisita: dataVisita || undefined,
+        },
+        {
+          flybanner,
+          merchandising,
+          placaPontoZap,
+          pendurantes,
+          boxeDemonstracao,
+          pinturaParede,
+          stockDeBoxes,
+          zapadinhasPontos,
+          usaZapAgentesMobile,
+          ussd: Boolean(servicos.ussd),
+          antigoMobile: Boolean(servicos.antigoMobile),
+          novoMobile: Boolean(servicos.novoMobile),
+          web: Boolean(servicos.web),
+          observacao: observacoes,
+          proximaVisita,
+        },
+      );
+      navigate(codigoAgente ? `/perfil?agente=${codigoAgente}` : "/agentes");
+    } catch {
+      setErro(MENSAGEM_ERRO_GRAVACAO);
+      setAGravar(false);
+    }
+  }
+
+  if (carregando) return <Carregando mensagem="A carregar visita…" />;
+  if (erro && !idVisita) {
+    return (
+      <div className="empty-state">
+        {erro}
+        <button type="button" className="btn-secondary" style={{ marginTop: 12 }} onClick={() => navigate(-1)}>
+          Voltar
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <form onSubmit={submeter}>
+      <div className="section-title" style={{ marginTop: 2 }}>
+        Editar visita #{idVisita}
+        {!temChecklist ? <span className="badge badge-cinza" style={{ marginLeft: 8 }}>Checklist incompleto</span> : null}
+      </div>
+      <div className="field">
+        <label>Data da visita</label>
+        <input type="date" value={dataVisita} onChange={(e) => setDataVisita(e.target.value)} />
+      </div>
+      <div className="field">
+        <label>Tipo de visita</label>
+        <select value={tipoVisita} onChange={(e) => setTipoVisita(e.target.value as TipoVisita)}>
+          {TIPOS_VISITA.map((t) => (
+            <option key={t} value={t}>{t}</option>
+          ))}
+        </select>
+      </div>
+      <div className="field">
+        <label>Tipo de agente</label>
+        <select value={tipoAgenteVisita} onChange={(e) => setTipoAgenteVisita(e.target.value as TipoAgenteVisita)}>
+          {TIPOS_AGENTE_VISITA.map((t) => (
+            <option key={t} value={t}>{t}</option>
+          ))}
+        </select>
+      </div>
+      <div className="field">
+        <label>Nome do parceiro</label>
+        <input value={nomeParceiro} onChange={(e) => setNomeParceiro(e.target.value)} />
+      </div>
+      <div className="field">
+        <label>Contacto</label>
+        <input value={contactoAgente} onChange={(e) => setContactoAgente(e.target.value)} inputMode="tel" />
+      </div>
+      <div className="field">
+        <label>Nº pontos de venda</label>
+        <input value={pontosVenda} onChange={(e) => setPontosVenda(e.target.value)} inputMode="numeric" />
+      </div>
+      <div className="field">
+        <label>Observações</label>
+        <textarea rows={3} value={observacoes} onChange={(e) => setObservacoes(e.target.value)} />
+      </div>
+
+      <div className="section-title">Checklist</div>
+      <div className="field"><label>Flybanner</label><select value={flybanner} onChange={(e) => setFlybanner(e.target.value as typeof flybanner)}>{OPCOES_FLYBANNER.map((o) => <option key={o}>{o}</option>)}</select></div>
+      <div className="field"><label>Merchandising</label><select value={merchandising} onChange={(e) => setMerchandising(e.target.value as typeof merchandising)}>{OPCOES_MERCHANDISING.map((o) => <option key={o}>{o}</option>)}</select></div>
+      <div className="field"><label>Placa Ponto ZAP</label><select value={placaPontoZap} onChange={(e) => setPlacaPontoZap(e.target.value as typeof placaPontoZap)}>{OPCOES_PLACA_PONTO_ZAP.map((o) => <option key={o}>{o}</option>)}</select></div>
+      <div className="field"><label>Pendurantes</label><select value={pendurantes} onChange={(e) => setPendurantes(e.target.value as typeof pendurantes)}>{OPCOES_TEM_NAO_TEM.map((o) => <option key={o}>{o}</option>)}</select></div>
+      <div className="field"><label>Boxe demonstração</label><select value={boxeDemonstracao} onChange={(e) => setBoxeDemonstracao(e.target.value as typeof boxeDemonstracao)}>{OPCOES_TEM_NAO_TEM.map((o) => <option key={o}>{o}</option>)}</select></div>
+      <div className="field"><label>Pintura de parede</label><select value={pinturaParede} onChange={(e) => setPinturaParede(e.target.value as typeof pinturaParede)}>{OPCOES_TEM_NAO_TEM.map((o) => <option key={o}>{o}</option>)}</select></div>
+      <div className="field"><label>Stock de boxes</label><select value={stockDeBoxes} onChange={(e) => setStockDeBoxes(e.target.value as typeof stockDeBoxes)}>{OPCOES_STOCK_BOXES.map((o) => <option key={o}>{o}</option>)}</select></div>
+      <div className="field"><label>Zapadinhas / pontos</label><select value={zapadinhasPontos} onChange={(e) => setZapadinhasPontos(e.target.value as typeof zapadinhasPontos)}>{OPCOES_ZAPADINHAS_PONTOS.map((o) => <option key={o}>{o}</option>)}</select></div>
+      <div className="card">
+        <div className="toggle-row">
+          <span className="t-label">Usa Zap Agentes Mobile</span>
+          <button type="button" className={`switch${usaZapAgentesMobile === "Sim" ? " active" : ""}`} onClick={() => setUsaZapAgentesMobile((v) => (v === "Sim" ? "Não usa" : "Sim"))} />
+        </div>
+        {SERVICOS.map((s) => (
+          <div className="toggle-row" key={s.key}>
+            <span className="t-label">{s.label}</span>
+            <button type="button" className={`switch${servicos[s.key] ? " active" : ""}`} onClick={() => setServicos((v) => ({ ...v, [s.key]: !v[s.key] }))} />
+          </div>
+        ))}
+      </div>
+      <div className="field" style={{ marginTop: 16 }}>
+        <label>Data da próxima visita</label>
+        <input type="date" value={proximaVisita} onChange={(e) => setProximaVisita(e.target.value)} />
+      </div>
+      {erro && <div className="aviso-erro">{erro}</div>}
+      <button type="submit" className="btn-primary" disabled={aGravar}>
+        {aGravar ? "A guardar…" : "Guardar alterações"}
+      </button>
+      <button
+        type="button"
+        className="btn-secondary"
+        onClick={() => navigate(codigoAgente ? `/perfil?agente=${codigoAgente}` : "/agentes")}
+      >
+        Cancelar
+      </button>
+    </form>
   );
 }
 
@@ -602,14 +937,6 @@ function VisitarForm({
   );
 }
 
-const hoje = new Date().toISOString().slice(0, 10);
-const SERVICOS = [
-  { key: "ussd", label: "Usa Meio de carregamento USSD", inicial: true },
-  { key: "antigoMobile", label: "Usa o antigo Zap Agentes Mobile", inicial: false },
-  { key: "novoMobile", label: "Usa o novo Zap Agentes Mobile", inicial: true },
-  { key: "web", label: "Usa Zap Agentes Web", inicial: false },
-];
-
 export function Checklist() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -848,6 +1175,18 @@ export function Mais() {
           </div>
         </div>
       ))}
+
+      <div className="section-title">Captação</div>
+      <Link to="/captados" className="agent-item">
+        <div className="agent-avatar" style={{ background: "var(--cor-azul)" }}>
+          <Icon name="user-plus" />
+        </div>
+        <div>
+          <div className="agent-name">Agentes captados</div>
+          <div className="agent-meta">Listar e editar captações em Agentes_Captados_A360</div>
+        </div>
+        <Icon name="chevron" />
+      </Link>
 
       <div className="section-title">Ferramentas</div>
       <Link to="/rappel" className="agent-item">
