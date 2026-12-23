@@ -1083,7 +1083,7 @@ export function regioesDosAgentes(agentes: Agente[], provincia?: string): string
   return [...new Set(lista.map((a) => a.regiao?.trim()).filter(Boolean) as string[])].sort((a, b) => a.localeCompare(b, "pt"));
 }
 
-export type TipoActividade = "captado" | "actualizado";
+export type TipoActividade = "captado" | "actualizado" | "visitado";
 
 export interface ActividadeRecente {
   id: number;
@@ -1092,6 +1092,8 @@ export interface ActividadeRecente {
   titulo: string;
   subtitulo: string;
   quando: string;
+  /** ISO para ordenar o feed (visitas + carteira). */
+  em: string;
 }
 
 export function agenteDoUtilizador(
@@ -1145,12 +1147,29 @@ export function actividadeRecente(
       return {
         id: a.id,
         codigoAgente: a.codigoAgente,
-        tipo: captado ? "captado" : "actualizado",
+        tipo: captado ? "captado" as const : "actualizado" as const,
         titulo: captado ? `Agente captado · ${a.codigoAgente}` : `Agente actualizado · ${a.codigoAgente}`,
         subtitulo: [a.nome, a.municipio, a.provincia].filter(Boolean).join(" · "),
         quando: tempoRelativo(a.dataActualizacao),
+        em: a.dataActualizacao,
       };
     });
+}
+
+/** Junta captações/actualizações com visitas e corta ao limite mais recente. */
+export function fundirActividadesRecentes(
+  deAgentes: ActividadeRecente[],
+  deVisitas: ActividadeRecente[],
+  limite = 8,
+): ActividadeRecente[] {
+  return [...deAgentes, ...deVisitas]
+    .sort((a, b) => {
+      const ta = new Date(a.em).getTime();
+      const tb = new Date(b.em).getTime();
+      if (tb !== ta) return tb - ta;
+      return b.id - a.id;
+    })
+    .slice(0, limite);
 }
 
 export function indicadoresDashboard(agentes: Agente[]) {

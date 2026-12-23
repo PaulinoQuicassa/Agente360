@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { ControlodevisitasAgentesService } from "./generated";
-import { mesmaPessoaQue } from "./sharepoint";
+import { mesmaPessoaQue, tempoRelativo, type ActividadeRecente } from "./sharepoint";
 import type {
   OPCOES_FLYBANNER,
   OPCOES_MERCHANDISING,
@@ -66,6 +66,8 @@ export interface Visita {
   tipoAgente: string;
   tiposVisita: string[];
   dataVisita: string;
+  /** Created do SharePoint — melhor para “há X min” na actividade recente. */
+  criadoEm: string;
   proximaVisita: string;
   latitude?: number;
   longitude?: number;
@@ -107,7 +109,32 @@ function valoresEscolha(bruto: unknown): string[] {
 }
 
 function apenasData(iso: string): string {
+  if (!iso) return "";
   return iso.slice(0, 10);
+}
+
+/** Data civil do dispositivo (Angola), não a data UTC de toISOString(). */
+function dataCivil(d: Date = new Date()): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function mapearAutor(bruto: Record<string, unknown>): { nome: string; email?: string } {
+  const autor = bruto.Author as
+    | { DisplayName?: string; Title?: string; Email?: string; EMail?: string; Claims?: string }
+    | string
+    | undefined;
+  if (!autor) return { nome: "" };
+  if (typeof autor === "string") return { nome: autor };
+  const emailDirecto = (autor.Email ?? autor.EMail ?? "").trim();
+  const claims = autor.Claims?.trim() ?? "";
+  const emailClaims = claims.includes("@") ? claims.replace(/^.*\|/, "").trim() : "";
+  return {
+    nome: (autor.DisplayName ?? autor.Title ?? "").trim(),
+    email: emailDirecto || emailClaims || undefined,
+  };
 }
 
 function mapearVisita(bruto: Record<string, unknown>): Visita {
@@ -116,7 +143,7 @@ function mapearVisita(bruto: Record<string, unknown>): Visita {
   const placaPontoZap = valorEscolha(bruto.PlacapontoZap);
   const stockDeBoxes = valorEscolha(bruto.StockdeBoxes);
   const zapadinhas = valoresEscolha(bruto.Zapadinhas);
-  const autor = bruto.Author as { DisplayName?: string; Email?: string } | undefined;
+  const autor = mapearAutor(bruto);
 
   return {
     id: Number(bruto.ID) || 0,
@@ -125,14 +152,15 @@ function mapearVisita(bruto: Record<string, unknown>): Visita {
     tipoAgente: valorEscolha(bruto.Agente),
     tiposVisita: valoresEscolha(bruto.TiposdeVisitas),
     dataVisita: String(bruto.Datadavisita ?? bruto.Created ?? ""),
+    criadoEm: String(bruto.Created ?? bruto.Datadavisita ?? ""),
     proximaVisita: String(bruto.DatadaPr_x00f3_ximaVisita ?? ""),
     latitude: typeof bruto.Latitude === "number" ? bruto.Latitude : undefined,
     longitude: typeof bruto.Longitude === "number" ? bruto.Longitude : undefined,
     contactoAgente: typeof bruto.ContactodoAgente === "number" ? bruto.ContactodoAgente : undefined,
     pontosVenda: typeof bruto.N_x00ba_depontosdevenda === "number" ? bruto.N_x00ba_depontosdevenda : undefined,
     observacao: String(bruto.Observa_x00e7__x00e3_o ?? ""),
-    utilizador: autor?.DisplayName ?? "",
-    emailAutor: autor?.Email?.trim() || undefined,
+    utilizador: autor.nome,
+    emailAutor: autor.email,
     flybanner,
     merchandising,
     placaPontoZap,
@@ -185,7 +213,7 @@ export function contactoVisitaComoTexto(valor?: number): string {
  * até o checklist os confirmar.
  */
 export async function criarVisita(dados: DadosVisita): Promise<number> {
-  const hoje = apenasData(new Date().toISOString());
+  const hoje = dataCivil();
   const payload: Record<string, unknown> = {
     Codigo: dados.codigoAgente,
     Nomedoparceiro: dados.nomeParceiro.trim() || undefined,
@@ -207,6 +235,7 @@ export async function criarVisita(dados: DadosVisita): Promise<number> {
   if (!resultado.success || !resultado.data) {
     throw resultado.error ?? new Error(MENSAGEM_ERRO_GRAVACAO);
   }
+  invalidarCacheResumoVisitas();
   return Number(resultado.data.ID) || 0;
 }
 
@@ -291,6 +320,7 @@ export async function actualizarVisita(
   if (!resultado.success) {
     throw resultado.error ?? new Error(MENSAGEM_ERRO_GRAVACAO);
   }
+  invalidarCacheResumoVisitas();
   const actualizada = await obterVisita(id);
   if (!actualizada) throw new Error(MENSAGEM_ERRO_GRAVACAO);
   return actualizada;
@@ -329,6 +359,7 @@ export async function guardarChecklist(idVisita: number, dados: DadosChecklist):
   if (!resultado.success) {
     throw resultado.error ?? new Error(MENSAGEM_ERRO_GRAVACAO);
   }
+  invalidarCacheResumoVisitas();
 }
 
 /**
@@ -341,7 +372,7 @@ export async function guardarChecklist(idVisita: number, dados: DadosChecklist):
 const MESES_HISTORICO = 12;
 
 function primeiroDiaDoMes(base: Date, deslocamento: number): string {
-  return new Date(Date.UTC(base.getUTCFullYear(), base.getUTCMonth() + deslocamento, 1)).toISOString().slice(0, 10);
+  return dataCivil(new Date(base.getFullYear(), base.getMonth() + deslocamento, 1));
 }
 
 function filtroPeriodo(inicio: string, fim: string): string {
@@ -415,8 +446,6 @@ export function visitasDoAgente(
   return porJanelasMensais(MESES_HISTORICO, { utilizador, codigoAgente });
 }
 
-const CAMPOS_RESUMO = ["ID", "Codigo", "Datadavisita", "DatadaPr_x00f3_ximaVisita", "Author"];
-
 export interface ResumoVisitas {
   hoje: number;
   esteMes: number;
@@ -435,17 +464,13 @@ export interface ResumoVisitas {
  * porque "DatadaPróximaVisita" também não está indexada e não pode liderar
  * um filtro.
  */
-export async function resumoVisitas(utilizador: { nome: string; email: string }): Promise<ResumoVisitas> {
-  if (!utilizador.nome.trim() && !utilizador.email.trim()) {
-    return { hoje: 0, esteMes: 0, mesAnterior: 0, proximos7Dias: 0, agentesVisitadosEsteMes: 0, agendadosHoje: 0 };
-  }
-  const visitas = await porJanelasMensais(2, { campos: CAMPOS_RESUMO, utilizador });
+function calcularResumoVisitas(visitas: Visita[]): ResumoVisitas {
   const agora = new Date();
-  const hoje = apenasData(agora.toISOString());
+  const hoje = dataCivil(agora);
   const inicioMes = primeiroDiaDoMes(agora, 0);
   const inicioMesAnterior = primeiroDiaDoMes(agora, -1);
   const mesmoDiaMesAnterior = `${inicioMesAnterior.slice(0, 8)}${hoje.slice(8)}`;
-  const daqui7Dias = apenasData(new Date(Date.now() + 7 * 86400000).toISOString());
+  const daqui7Dias = dataCivil(new Date(agora.getFullYear(), agora.getMonth(), agora.getDate() + 7));
   const visitasNoMes = visitas.filter((v) => apenasData(v.dataVisita) >= inicioMes);
   const agentesVisitadosEsteMes = new Set(
     visitasNoMes.map((v) => v.codigoAgente).filter((c) => c > 0),
@@ -467,28 +492,78 @@ export async function resumoVisitas(utilizador: { nome: string; email: string })
   };
 }
 
+export async function resumoVisitas(utilizador: { nome: string; email: string }): Promise<ResumoVisitas> {
+  if (!utilizador.nome.trim() && !utilizador.email.trim()) {
+    return { hoje: 0, esteMes: 0, mesAnterior: 0, proximos7Dias: 0, agentesVisitadosEsteMes: 0, agendadosHoje: 0 };
+  }
+  const visitas = await porJanelasMensais(2, { utilizador });
+  return calcularResumoVisitas(visitas);
+}
+
+/** Entradas do feed “Actividade Recente” a partir das visitas do consultor. */
+export function actividadesDeVisitas(
+  visitas: Visita[],
+  nomesPorCodigo?: Map<number, string>,
+  limite = 20,
+): ActividadeRecente[] {
+  return [...visitas]
+    .sort((a, b) => {
+      const ta = new Date(a.criadoEm || a.dataVisita).getTime();
+      const tb = new Date(b.criadoEm || b.dataVisita).getTime();
+      if (tb !== ta) return tb - ta;
+      return b.id - a.id;
+    })
+    .slice(0, limite)
+    .map((v) => {
+      const em = v.criadoEm || v.dataVisita;
+      const nome = nomesPorCodigo?.get(v.codigoAgente) || v.nomeParceiro;
+      return {
+        id: v.id,
+        codigoAgente: v.codigoAgente,
+        tipo: "visitado" as const,
+        titulo: `Visita · ${v.codigoAgente}`,
+        subtitulo: [nome, v.tiposVisita[0]].filter(Boolean).join(" · "),
+        quando: tempoRelativo(em),
+        em,
+      };
+    });
+}
+
 export function agentesPorVisitar(totalCarteira: number, agentesVisitadosEsteMes: number): number {
   if (totalCarteira <= 0) return 0;
   return Math.max(0, totalCarteira - agentesVisitadosEsteMes);
 }
 
-let promessaResumo: Promise<ResumoVisitas> | null = null;
+type PacoteResumoVisitas = { resumo: ResumoVisitas; visitas: Visita[] };
+
+let promessaResumo: Promise<PacoteResumoVisitas> | null = null;
 let chaveResumoAtiva = "";
 let resumoEmCache: ResumoVisitas | null = null;
+let visitasResumoEmCache: Visita[] = [];
 
-function carregarResumoVisitas(utilizador: { nome: string; email: string }): Promise<ResumoVisitas> {
+async function carregarResumoVisitas(utilizador: { nome: string; email: string }): Promise<PacoteResumoVisitas> {
   const chave = `${utilizador.nome}\0${utilizador.email}`;
   if (promessaResumo && chaveResumoAtiva === chave) return promessaResumo;
   chaveResumoAtiva = chave;
-  promessaResumo = resumoVisitas(utilizador)
-    .then((dados) => {
-      resumoEmCache = dados;
-      return dados;
-    })
-    .catch((e) => {
-      promessaResumo = null;
-      throw e;
-    });
+  promessaResumo = (async () => {
+    if (!utilizador.nome.trim() && !utilizador.email.trim()) {
+      const vazio: PacoteResumoVisitas = {
+        resumo: { hoje: 0, esteMes: 0, mesAnterior: 0, proximos7Dias: 0, agentesVisitadosEsteMes: 0, agendadosHoje: 0 },
+        visitas: [],
+      };
+      resumoEmCache = vazio.resumo;
+      visitasResumoEmCache = [];
+      return vazio;
+    }
+    const visitas = await porJanelasMensais(2, { utilizador });
+    const resumo = calcularResumoVisitas(visitas);
+    resumoEmCache = resumo;
+    visitasResumoEmCache = visitas;
+    return { resumo, visitas };
+  })().catch((e) => {
+    promessaResumo = null;
+    throw e;
+  });
   return promessaResumo;
 }
 
@@ -496,15 +571,17 @@ export function invalidarCacheResumoVisitas() {
   promessaResumo = null;
   chaveResumoAtiva = "";
   resumoEmCache = null;
+  visitasResumoEmCache = [];
 }
 
 export function useResumoVisitas(
   utilizador: { nome: string; email: string } | null,
   opcoes?: { adiarMs?: number; activo?: boolean },
-): { resumo: ResumoVisitas | null; carregando: boolean; erro: boolean } {
+): { resumo: ResumoVisitas | null; visitas: Visita[]; carregando: boolean; erro: boolean } {
   const adiarMs = opcoes?.adiarMs ?? 0;
   const activo = opcoes?.activo ?? true;
   const [resumo, setResumo] = useState<ResumoVisitas | null>(() => resumoEmCache);
+  const [visitas, setVisitas] = useState<Visita[]>(() => visitasResumoEmCache);
   const [carregando, setCarregando] = useState(() => activo && !resumoEmCache);
   const [erro, setErro] = useState(false);
 
@@ -521,6 +598,7 @@ export function useResumoVisitas(
 
     if (!utilizador?.nome && !utilizador?.email) {
       setResumo(null);
+      setVisitas([]);
       setCarregando(true);
       setErro(false);
       return () => {
@@ -528,21 +606,25 @@ export function useResumoVisitas(
       };
     }
 
+    // Mostra cache de imediato, mas volta a pedir ao SharePoint — senão a
+    // dashboard fica com "Visitas hoje" antigo depois de gravar uma visita.
     if (resumoEmCache) {
       setResumo(resumoEmCache);
+      setVisitas(visitasResumoEmCache);
       setCarregando(false);
-      return () => {
-        cancelado = true;
-      };
     }
 
     const executar = () => {
-      setCarregando(true);
+      if (!resumoEmCache) setCarregando(true);
       setErro(false);
+      // Força novo pedido (o write já invalidou; ao reabrir a home também).
+      promessaResumo = null;
+      chaveResumoAtiva = "";
       carregarResumoVisitas(utilizador)
         .then((dados) => {
           if (!cancelado) {
-            setResumo(dados);
+            setResumo(dados.resumo);
+            setVisitas(dados.visitas);
             setCarregando(false);
           }
         })
@@ -563,7 +645,7 @@ export function useResumoVisitas(
     };
   }, [activo, adiarMs, utilizador?.nome, utilizador?.email]);
 
-  return { resumo, carregando, erro };
+  return { resumo, visitas, carregando, erro };
 }
 
 interface EstadoVisitas {

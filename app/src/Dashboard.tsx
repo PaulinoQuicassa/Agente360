@@ -7,10 +7,11 @@ import {
   actividadeRecente,
   contarPorProvincia,
   formatarNumero,
+  fundirActividadesRecentes,
   indicadoresDashboard,
   useAgentesReais,
 } from "./sharepoint";
-import { agentesPorVisitar, useResumoVisitas } from "./visitas";
+import { actividadesDeVisitas, agentesPorVisitar, useResumoVisitas, type ResumoVisitas } from "./visitas";
 
 const CORES_BARRA = ["var(--cor-azul)", "var(--cor-magenta)", "var(--cor-amarelo-escuro)"];
 
@@ -20,13 +21,17 @@ function Delta({ valor, sufixo = "vs. mês ant." }: { valor: number; sufixo?: st
   return <div className="delta">= {sufixo}</div>;
 }
 
-function IndicadoresVisitas() {
-  const { fase: faseAuth, utilizador } = useEstadoAuth();
-  const authPronto = faseAuth === "ready";
-  const { agentes } = useAgentesReais(utilizador, { activo: authPronto });
-  const { resumo, carregando, erro } = useResumoVisitas(utilizador, { activo: authPronto, adiarMs: 1500 });
-  const porVisitar =
-    resumo && agentes.length > 0 ? agentesPorVisitar(agentes.length, resumo.agentesVisitadosEsteMes) : undefined;
+function IndicadoresVisitas({
+  resumo,
+  carregando,
+  erro,
+  porVisitar,
+}: {
+  resumo: ResumoVisitas | null;
+  carregando: boolean;
+  erro: boolean;
+  porVisitar: number | undefined;
+}) {
   if (erro) {
     return (
       <div className="hint" style={{ marginBottom: 12 }}>
@@ -50,13 +55,37 @@ function IndicadoresVisitas() {
   );
 }
 
+function estiloActividade(tipo: "captado" | "actualizado" | "visitado") {
+  if (tipo === "captado") return { background: "#FFF7D6", color: "#8A6D00", icon: "user-plus" as const };
+  if (tipo === "visitado") return { background: "#E6F4E6", color: "#0B6A0B", icon: "pin" as const };
+  return { background: "#E5F3FB", color: "var(--cor-azul)", icon: "user-check" as const };
+}
+
 export function Dashboard() {
   const { fase: faseAuth, utilizador, tentarIdentificar } = useEstadoAuth();
   const authPronto = faseAuth === "ready";
   const { agentes, carregando, progresso, erro, tentarNovamente } = useAgentesReais(utilizador, { activo: authPronto });
+  const {
+    resumo,
+    visitas,
+    carregando: carregandoVisitas,
+    erro: erroVisitas,
+  } = useResumoVisitas(utilizador, { activo: authPronto, adiarMs: 1500 });
   const indicadores = useMemo(() => indicadoresDashboard(agentes), [agentes]);
   const provincias = useMemo(() => contarPorProvincia(agentes), [agentes]);
-  const actividades = useMemo(() => actividadeRecente(agentes, utilizador), [agentes, utilizador]);
+  const porVisitar =
+    resumo && agentes.length > 0 ? agentesPorVisitar(agentes.length, resumo.agentesVisitadosEsteMes) : undefined;
+  const actividades = useMemo(() => {
+    const nomes = new Map<number, string>();
+    for (const a of agentes) {
+      if (a.codigoAgente > 0 && a.nome) nomes.set(a.codigoAgente, a.nome);
+    }
+    return fundirActividadesRecentes(
+      actividadeRecente(agentes, utilizador, 8),
+      actividadesDeVisitas(visitas, nomes, 8),
+      8,
+    );
+  }, [agentes, utilizador, visitas]);
   const maxProvincia = provincias[0]?.total ?? 0;
 
   if (faseAuth === "loading" && !utilizador) {
@@ -79,6 +108,8 @@ export function Dashboard() {
       )
       : null;
 
+  const aCarregarActividade = (carregando && semAgentes) || (carregandoVisitas && actividades.length === 0);
+
   return (
     <>
       {avisoCarteira}
@@ -94,7 +125,7 @@ export function Dashboard() {
         <div className="kpi-card"><div className="kpi-icon kpi-azul" style={{ background: "#E5F3FB" }}><Icon name="people" /></div><div className="num">{carregando && semAgentes ? "…" : formatarNumero(indicadores.produto)}</div><div className="label">Agentes Produto</div></div>
         <div className="kpi-card"><div className="kpi-icon kpi-amarelo" style={{ background: "#FFF7D6" }}><Icon name="people" /></div><div className="num">{carregando && semAgentes ? "…" : formatarNumero(indicadores.zapadinha)}</div><div className="label">Agentes Zapadinha</div></div>
       </div>
-      <IndicadoresVisitas />
+      <IndicadoresVisitas resumo={resumo} carregando={carregandoVisitas} erro={erroVisitas} porVisitar={porVisitar} />
       <div className="cta-row">
         <Link to="/captar" className="cta cta-captar"><Icon name="plus" /><span className="cta-label">CAPTAR</span><span className="cta-sub">Novo agente para a rede</span></Link>
         <Link to="/visitar" className="cta cta-visitar"><Icon name="pin" /><span className="cta-label">VISITAR</span><span className="cta-sub">Registar visita a agente</span></Link>
@@ -118,20 +149,23 @@ export function Dashboard() {
       </div>
       <div className="section-title">Actividade Recente<Link to="/agentes" className="link">Ver todos</Link></div>
       <div className="card">
-        {carregando && semAgentes && <div className="empty-state" style={{ padding: 8 }}>A carregar actividade…</div>}
-        {!carregando && actividades.length === 0 && <div className="empty-state" style={{ padding: 8 }}>Sem alterações recentes.</div>}
-        {actividades.map((item) => (
-          <Link to={`/perfil?agente=${item.codigoAgente}`} key={item.id} className="activity-item">
-            <div className="activity-icon activity-add" style={{ background: item.tipo === "captado" ? "#FFF7D6" : "#E5F3FB", color: item.tipo === "captado" ? "#8A6D00" : "var(--cor-azul)" }}>
-              <Icon name={item.tipo === "captado" ? "user-plus" : "user-check"} />
-            </div>
-            <div>
-              <div className="activity-title">{item.titulo}</div>
-              <div className="activity-sub">{item.subtitulo}</div>
-            </div>
-            <div className="activity-time">{item.quando}</div>
-          </Link>
-        ))}
+        {aCarregarActividade && <div className="empty-state" style={{ padding: 8 }}>A carregar actividade…</div>}
+        {!aCarregarActividade && actividades.length === 0 && <div className="empty-state" style={{ padding: 8 }}>Sem alterações recentes.</div>}
+        {actividades.map((item) => {
+          const estilo = estiloActividade(item.tipo);
+          return (
+            <Link to={`/perfil?agente=${item.codigoAgente}`} key={`${item.tipo}-${item.id}`} className="activity-item">
+              <div className="activity-icon activity-add" style={{ background: estilo.background, color: estilo.color }}>
+                <Icon name={estilo.icon} />
+              </div>
+              <div>
+                <div className="activity-title">{item.titulo}</div>
+                <div className="activity-sub">{item.subtitulo}</div>
+              </div>
+              <div className="activity-time">{item.quando}</div>
+            </Link>
+          );
+        })}
       </div>
     </>
   );
