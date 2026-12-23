@@ -19,17 +19,42 @@ async function ficheiroParaBase64(ficheiro: File): Promise<string> {
   return btoa(binario);
 }
 
-type OperacaoAnexo = {
-  tableName: string;
-  operationName: string;
-  parameters: Record<string, unknown>;
-};
+/**
+ * «Adicionar anexo» do conector SharePoint. O `pac code add-data-source` não gera esta
+ * operação, por isso é registada aqui (o ficheiro gerado pode ser recriado sem a perder).
+ * `format: "binary"` é obrigatório: sem ele o SharePoint grava o texto base64, não o ficheiro.
+ */
+Object.assign(dataSourcesInfo[DATA_SOURCE].apis, {
+  CreateAttachment: {
+    path: "/{connectionId}/datasets/{dataset}/tables/{table}/items/{itemId}/attachments",
+    method: "POST",
+    parameters: [
+      { name: "connectionId", in: "path", required: true, type: "string" },
+      { name: "dataset", in: "path", required: true, type: "string" },
+      { name: "table", in: "path", required: true, type: "string" },
+      { name: "itemId", in: "path", required: true, type: "integer" },
+      { name: "displayName", in: "query", required: true, type: "string" },
+      { name: "body", in: "body", required: true, type: "string", format: "binary" },
+    ],
+    responseInfo: { "200": { type: "object" } },
+  },
+});
 
-async function tentarOperacaoAnexo(operacao: OperacaoAnexo): Promise<boolean> {
+async function gravarAnexo(itemId: number, nome: string, conteudoBase64: string): Promise<boolean> {
   const client = getClient(dataSourcesInfo);
   const resultado = await client.executeAsync<Record<string, unknown>, unknown>({
-    connectorOperation: operacao,
+    connectorOperation: {
+      tableName: DATA_SOURCE,
+      operationName: "CreateAttachment",
+      parameters: {
+        table: dataSourcesInfo[DATA_SOURCE].tableId,
+        itemId,
+        displayName: nome,
+        body: conteudoBase64,
+      },
+    },
   });
+  if (!resultado.success) console.warn(`Anexo não gravado: ${nome}`, resultado.error);
   return Boolean(resultado.success);
 }
 
@@ -42,47 +67,16 @@ export async function anexarFicheirosAoAgente(itemId: number, ficheiros: File[])
 
   const preparados = prepararFicheirosAnexo(ficheiros);
   let gravados = 0;
-  const id = String(itemId);
 
+  // Um de cada vez: gravações em paralelo no mesmo item colidem no SharePoint.
   for (const ficheiro of preparados) {
-    const fileContent = await ficheiroParaBase64(ficheiro);
-    const nome = sanitizarNomeAnexo(ficheiro.name);
-
-    const tentativas: OperacaoAnexo[] = [
-      {
-        tableName: DATA_SOURCE,
-        operationName: "CreateAttachment",
-        parameters: { id, displayName: nome, body: fileContent },
-      },
-      {
-        tableName: DATA_SOURCE,
-        operationName: "CreateAttachment",
-        parameters: { id, fileName: nome, body: fileContent },
-      },
-      {
-        tableName: DATA_SOURCE,
-        operationName: "PostItemAttachment",
-        parameters: { id, fileName: nome, fileContent },
-      },
-      {
-        tableName: DATA_SOURCE,
-        operationName: "AddAttachment",
-        parameters: { id, fileName: nome, fileContent },
-      },
-    ];
-
-    let ok = false;
-    for (const op of tentativas) {
-      try {
-        if (await tentarOperacaoAnexo(op)) {
-          ok = true;
-          break;
-        }
-      } catch {
-        // tenta a operação seguinte
-      }
+    try {
+      const conteudo = await ficheiroParaBase64(ficheiro);
+      if (await gravarAnexo(itemId, sanitizarNomeAnexo(ficheiro.name), conteudo)) gravados += 1;
+    } catch (erro) {
+      // Um ficheiro com erro não impede os restantes.
+      console.warn(`Anexo não gravado: ${ficheiro.name}`, erro);
     }
-    if (ok) gravados += 1;
   }
 
   return gravados;
